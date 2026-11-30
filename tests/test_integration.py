@@ -113,7 +113,7 @@ class TestCaption:
         if not drawtext_available():
             pytest.skip("no drawtext-capable FFmpeg on this machine")
         out = tmp_path / "cap.mp4"
-        caption(tiny_clip, out, "hello: it's 100% 'fine'", start=0.2, end=0.8)
+        caption(tiny_clip, out, "hello: it's 100% 'fine' %{pts}", start=0.2, end=0.8)
         info = probe(out)
         assert (info.width, info.height) == (160, 120)
         assert info.duration == pytest.approx(1.0, abs=0.1)

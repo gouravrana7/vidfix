@@ -19,6 +19,9 @@ class TestCaptionFilter:
         assert "y=h-text_h-h/20" in f
         assert "enable=" not in f
 
+    def test_text_expansion_is_off(self) -> None:
+        assert "expansion=none" in caption_filter("/tmp/c.txt")
+
     @pytest.mark.parametrize(
         ("position", "fragment"),
         [
