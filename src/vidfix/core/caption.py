@@ -1,7 +1,9 @@
 """Burn text captions into videos (existing files or freshly generated ones).
 
 Caption text goes through drawtext's ``textfile=`` option — writing the text to
-a temp file sidesteps every filter-graph escaping rule for user content.
+a temp file sidesteps every filter-graph escaping rule for user content — and
+``expansion=none``, so a stray ``%`` or ``{`` in the text stays literal instead
+of being read as a drawtext expression.
 """
 
 from __future__ import annotations
@@ -87,6 +89,7 @@ def caption_filter(
     if font:
         parts.append(f"fontfile='{escape_filter_path(font)}'")
     parts += [
+        "expansion=none",
         f"fontsize={size}",
         f"fontcolor={color}",
         "box=1",
