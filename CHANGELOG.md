@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2026-11-30
+
+### What's new
+
+- **Safer captions: a `%` or `{` in your text stays your text.** Captions
+  reading `50% off` or `{draft}` now burn in exactly as typed (the text is no
+  longer read as a drawtext expression).
+
+### Fixed
+
+- Captions containing `%` failed outright on the newest bundled FFmpeg
+  ("Stray %"), so `vidfix caption`, `convert --text` and `generate --text`
+  wrote nothing for that text.
+
+### Internal
+
+- Every dependency moved to its current release (pydantic, typer, ruff, mypy,
+  pytest, imageio-ffmpeg and the rest).
+
 ## [0.4.2] - 2026-10-31
 
 ### Fixed
