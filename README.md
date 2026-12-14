@@ -187,7 +187,7 @@ disable). Drop-frame rates are handled as exact rationals
 | `--fps` | Target frame rate: `30`, `59.94`, `30000/1001` | keep source |
 | `--duration` | Target duration: `30s`, `1min`, `1:30`, `90` — trims or extends | keep source |
 | `--res` | Target resolution: `1280x720`, `720p`, `4k` | keep source |
-| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora`, `xdcam` (broadcast HD422, `.mxf`, 1080/720) | fits the output container |
+| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora`, `xdcam` (broadcast HD422, `.mxf`; 1080 at 23.976/25/29.97, 720 at 50/59.94) | fits the output container |
 | `--preset` | Preset name for defaults (`vidfix preset list`) | — |
 | `--smooth` | Motion-interpolate fps changes (minterpolate) | off |
 | `--extend-mode` | When target duration > source: `freeze` last frame or `loop` | `freeze` |
@@ -198,7 +198,7 @@ disable). Drop-frame rates are handled as exact rationals
 | `--text` + `--position`/`--size`/`--color`/`--start`/`--end` | Burn a caption while converting (same options as `caption`) | — |
 | `--timecode` | Burn in a running timecode | off |
 | `--start-tc` | Start timecode stored in the file (`01:00:00:00`; `;00` = drop-frame); `--timecode` burn-in starts from it | none |
-| `--interlaced` | Interlaced, top field first (e.g. 1080i) | progressive |
+| `--interlaced` / `--progressive` | Interlaced, top field first, at 25 or 29.97 fps (1080i50 / 1080i59.94); `--progressive` overrides an interlaced preset | progressive |
 
 ### `vidfix generate` — synthetic fixtures from nothing
 
@@ -229,12 +229,12 @@ audio-only (`.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`, `.aac`), or a stil
 | `--duration` | Duration: `30s`, `30 seconds`, `1min`, `1:30`, `90` | `5s` |
 | `--res` | Resolution: `1280x720`, `720p`, `4k` | `1280x720` |
 | `--pattern` | Test pattern: `smpte`, `color-bars`, `testsrc`, `gradient`, `solid:COLOR` | `smpte` |
-| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora`, `xdcam` (broadcast HD422, `.mxf`, 1080/720) | fits the output container |
+| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora`, `xdcam` (broadcast HD422, `.mxf`; 1080 at 23.976/25/29.97, 720 at 50/59.94) | fits the output container |
 | `--audio` | Audio track: `tone` (440Hz), `silence`, `none` | `tone` |
 | `--audio-layout` | Audio channels: `mono`, `stereo`, `5.1`, `7.1`, `left`, `right` | `mono` tone / `stereo` silence |
 | `--timecode` | Burn in running timecode (`HH:MM:SS:FF`; drop-frame `;FF` for NTSC) | off |
 | `--start-tc` | Start timecode stored in the file (`10:00:00:00`; `;00` = drop-frame); burn-in starts from it | none |
-| `--interlaced` | Interlaced, top field first (h264 in mp4/mov/ts/avi, mpeg2 in mxf/mpg/ts, xdcam) | progressive |
+| `--interlaced` / `--progressive` | Interlaced, top field first, at 25 or 29.97 fps (h264 in mp4/mov/ts/avi, mpeg2 in mxf/mpg/ts, xdcam); `--progressive` overrides an interlaced preset | progressive |
 | `--text` | Burn a caption into the video or picture | — |
 | `--position` | Caption placement: `top`/`center`/`bottom`, optionally `-left`/`-right` (9-point grid) | `bottom` |
 | `--size` / `--color` | Caption font size (`h/12`, pixels) and color (`white`, `yellow`, `#ff0000`) | `h/12` / `white` |

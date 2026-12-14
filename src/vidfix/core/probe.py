@@ -106,9 +106,20 @@ FIELD_ORDERS: dict[str, str] = {
     "bt": "bff",
 }
 
+PROGRESSIVE_ONLY_CODECS = frozenset({"theora", "vp8", "vp9", "av1"})
+
+
+def _field_order(found: str | None, codec: str) -> str | None:
+    """The probed field order; codecs that can't hold interlaced video are progressive."""
+    return found or ("progressive" if codec in PROGRESSIVE_ONLY_CODECS else None)
+
 
 def _banner_field_order(qualifier: str) -> str | None:
-    """Field order from the pix_fmt qualifier, e.g. ``tv, bt709, top first``."""
+    """Field order from the pix_fmt qualifier, e.g. ``tv, bt709, top first``.
+
+    FFmpeg itself writes top-field-first video with interleaved fields as
+    "top coded first (swapped)" (``tb``), so that reads as top field first.
+    """
     if "progressive" in qualifier:
         return "progressive"
     if "top coded first" in qualifier or "top first" in qualifier:
@@ -148,7 +159,9 @@ def parse_ffprobe_json(payload: str, path: str) -> MediaInfo:
             "fps": str(fps),
             "video_codec": video.get("codec_name", "unknown"),
             "pix_fmt": video.get("pix_fmt"),
-            "field_order": FIELD_ORDERS.get(str(video.get("field_order"))),
+            "field_order": _field_order(
+                FIELD_ORDERS.get(str(video.get("field_order"))), video.get("codec_name", "unknown")
+            ),
         }
 
     duration = _first_float(fmt.get("duration"), (video or {}).get("duration")) or 0.0
@@ -239,7 +252,9 @@ def parse_ffmpeg_banner(stderr: str, path: str) -> MediaInfo:
             "fps": str(parse_fps(fps_m.group(1))),
             "video_codec": video.group("codec"),
             "pix_fmt": video.group("pix_fmt"),
-            "field_order": _banner_field_order(video.group("qualifier") or ""),
+            "field_order": _field_order(
+                _banner_field_order(video.group("qualifier") or ""), video.group("codec")
+            ),
         }
 
     container_m = _BANNER_INPUT_RE.search(stderr)

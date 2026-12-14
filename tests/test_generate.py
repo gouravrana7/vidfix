@@ -174,7 +174,7 @@ class TestBroadcastGenerate:
 
     def test_720_interlaced_refused(self) -> None:
         with pytest.raises(InvalidSpecError, match="720"):
-            build_generate_args("out.mp4", FPS30, 5.0, RES, interlaced=True)
+            build_generate_args("out.mp4", Fraction(25), 5.0, RES, interlaced=True)
 
     def test_xdcam_wrong_size(self) -> None:
         with pytest.raises(InvalidSpecError, match="1920x1080 or 1280x720"):
@@ -311,3 +311,20 @@ class TestDrawtextFallbacks:
 
         monkeypatch.setattr(gen, "drawtext_runner", boom)
         assert gen.drawtext_available() is False
+
+
+class TestInterlacedRatesGenerate:
+    @pytest.mark.parametrize(
+        ("fps", "ok"),
+        [(Fraction(24000, 1001), False), (Fraction(25), True), (Fraction(30000, 1001), True),
+         (Fraction(30), False), (Fraction(50), False), (Fraction(60000, 1001), False)],
+    )  # fmt: skip
+    @pytest.mark.parametrize(("codec", "output"), [("h264", "o.mp4"), ("xdcam", "o.mxf")])
+    def test_interlaced_rates(self, codec: str, output: str, fps: Fraction, ok: bool) -> None:
+        res = Resolution(1920, 1080)
+        if ok:
+            args = build_generate_args(output, fps, 1.0, res, codec=codec, interlaced=True)
+            assert "setfield=tff" in args
+        else:
+            with pytest.raises(InvalidSpecError, match="runs at"):
+                build_generate_args(output, fps, 1.0, res, codec=codec, interlaced=True)

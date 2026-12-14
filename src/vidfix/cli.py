@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import sys
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated, Any, NoReturn
 
 import typer
 from rich.console import Console
@@ -72,10 +72,11 @@ def _fail(error: Exception) -> NoReturn:
 
 OpenFlag = Annotated[bool, typer.Option("--open", help="Open the result when done.")]
 InterlacedFlag = Annotated[
-    bool,
+    bool | None,
     typer.Option(
-        "--interlaced",
-        help="Interlaced video, top field first (e.g. 1080i: --res 1080p --fps 25 --interlaced).",
+        "--interlaced/--progressive",
+        help="Interlaced video, top field first (e.g. 1080i: --res 1080p --fps 25 --interlaced); "
+        "--progressive keeps whole frames even when the preset is interlaced.",
     ),
 ]
 StartTcOpt = Annotated[
@@ -86,6 +87,11 @@ StartTcOpt = Annotated[
         "--timecode burn-in starts from it too.",
     ),
 ]
+
+
+def _interlaced(flag: bool | None, merged: dict[str, Any]) -> bool:
+    """An explicit --interlaced/--progressive wins over the preset."""
+    return flag if flag is not None else merged.get("interlaced") == "true"
 
 
 def _wrote(path: Path, note: str = "", open_file: bool = False) -> None:
@@ -250,7 +256,7 @@ def generate(
         str | None, typer.Option(help="Preset name for defaults ('vidfix preset list').")
     ] = None,
     start_tc: StartTcOpt = None,
-    interlaced: InterlacedFlag = False,
+    interlaced: InterlacedFlag = None,
     open_: OpenFlag = False,
 ) -> None:
     """Create a synthetic test video with exact specs — no source file needed."""
@@ -279,7 +285,7 @@ def generate(
                 start=start,
                 end=end,
                 start_tc=start_tc,
-                interlaced=interlaced or merged.get("interlaced") == "true",
+                interlaced=_interlaced(interlaced, merged),
                 on_progress=on_progress,
             )
     except VidfixError as exc:
@@ -456,7 +462,7 @@ def convert(
         bool, typer.Option("--timecode", help="Burn in a running timecode.")
     ] = False,
     start_tc: StartTcOpt = None,
-    interlaced: InterlacedFlag = False,
+    interlaced: InterlacedFlag = None,
     open_: OpenFlag = False,
 ) -> None:
     """Transform an existing video to exact specs (stream-copies when possible)."""
@@ -491,7 +497,7 @@ def convert(
                 end=end,
                 timecode=timecode,
                 start_tc=start_tc,
-                interlaced=interlaced or merged.get("interlaced") == "true",
+                interlaced=_interlaced(interlaced, merged),
                 on_progress=on_progress,
             )
     except VidfixError as exc:

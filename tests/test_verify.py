@@ -58,6 +58,16 @@ class TestResolutionAndCodec:
         assert check_specs(hevc, codec="h265").passed
         assert not check_specs(INFO, codec="vp9").passed
 
+    def test_xdcam_needs_422_mpeg2(self) -> None:
+        mpeg2 = INFO.model_copy(update={"video_codec": "mpeg2video", "pix_fmt": "yuv420p"})
+        result = check_specs(mpeg2, codec="xdcam")
+        assert not result.passed
+        assert result.checks[0].actual == "mpeg2video (yuv420p)"
+        assert result.checks[0].expected == "mpeg2video (yuv422p)"
+        assert check_specs(mpeg2.model_copy(update={"pix_fmt": "yuv422p"}), codec="xdcam").passed
+        unknown = mpeg2.model_copy(update={"pix_fmt": None})
+        assert check_specs(unknown, codec="xdcam").checks[0].actual == "mpeg2video (unknown)"
+
 
 class TestCombined:
     def test_one_failure_fails_all(self) -> None:
@@ -142,3 +152,17 @@ class TestFieldOrderCheck:
     def test_bad_value_rejected(self) -> None:
         with pytest.raises(InvalidSpecError, match="progressive, tff, bff"):
             check_specs(INFO, field_order="interlaced")
+
+
+class TestXdcamCodecMatrix:
+    @pytest.mark.parametrize("pix_fmt", ["yuv422p", "yuv420p", "yuv422p10le", None])
+    @pytest.mark.parametrize("video_codec", ["mpeg2video", "h264", "prores"])
+    def test_xdcam_is_mpeg2_422_only(self, video_codec: str, pix_fmt: str | None) -> None:
+        info = INFO.model_copy(update={"video_codec": video_codec, "pix_fmt": pix_fmt})
+        expected = video_codec == "mpeg2video" and pix_fmt == "yuv422p"
+        assert check_specs(info, codec="xdcam").passed is expected
+
+    @pytest.mark.parametrize("pix_fmt", ["yuv422p", "yuv420p"])
+    def test_mpeg2_ignores_pix_fmt(self, pix_fmt: str) -> None:
+        info = INFO.model_copy(update={"video_codec": "mpeg2video", "pix_fmt": pix_fmt})
+        assert check_specs(info, codec="mpeg2").passed

@@ -1256,3 +1256,155 @@ class TestBroadcastInterlacedAndXdcam:
         )  # fmt: skip
         info = probe(out, runner=FFmpegRunner(ffprobe_path=""))
         assert (info.video_codec, info.resolution, info.field_order) == ("h264", "320x240", "tff")
+
+
+XDCAM_COMBOS = [
+    ("1080p", rate, interlaced)
+    for rate in ("23.976", "25", "29.97")
+    for interlaced in (False, True)
+    if not (interlaced and rate == "23.976")
+] + [("720p", rate, False) for rate in ("50", "59.94")]
+
+
+def _probe_runners() -> list[str]:
+    import shutil
+
+    return ["banner", *(["ffprobe"] if shutil.which("ffprobe") else [])]
+
+
+def _runner(kind: str) -> object:
+    from vidfix.core.ffmpeg import FFmpegRunner
+
+    return FFmpegRunner(ffprobe_path="") if kind == "banner" else FFmpegRunner()
+
+
+class TestReviewFixesRealFfmpeg:
+    @pytest.mark.parametrize(("res", "fps", "interlaced"), XDCAM_COMBOS)
+    def test_every_xdcam_format_writes_and_verifies(
+        self, tmp_path: Path, res: str, fps: str, interlaced: bool
+    ) -> None:
+        from vidfix import verify
+
+        out = tmp_path / "x.mxf"
+        generate(out, fps=fps, duration="0.5", res=res, codec="xdcam", interlaced=interlaced)
+        for kind in _probe_runners():
+            result = verify(
+                out,
+                codec="xdcam",
+                fps=fps,
+                field_order="tff" if interlaced else "progressive",
+                runner=_runner(kind),  # type: ignore[arg-type]
+            )
+            assert result.passed, (kind, result.checks)
+        assert _decodes(out)
+
+    @pytest.mark.parametrize(
+        ("res", "fps"),
+        [("1080p", "50"), ("1080p", "59.94"), ("1080p", "30"), ("720p", "60"), ("480p", "25")],
+    )
+    def test_xdcam_refuses_non_xdcam_format_before_writing(
+        self, tmp_path: Path, res: str, fps: str
+    ) -> None:
+        from vidfix.exceptions import InvalidSpecError
+
+        out = tmp_path / "x.mxf"
+        with pytest.raises(InvalidSpecError, match="XDCAM HD422"):
+            generate(out, fps=fps, duration="0.5", res=res, codec="xdcam")
+        assert not out.exists()
+
+    def test_plain_mpeg2_is_not_xdcam(self, tmp_path: Path) -> None:
+        from vidfix import verify
+
+        out = tmp_path / "m.mxf"
+        generate(out, fps="25", duration="0.5", res="1080p", codec="mpeg2")
+        for kind in _probe_runners():
+            runner = _runner(kind)
+            assert not verify(out, codec="xdcam", runner=runner).passed  # type: ignore[arg-type]
+            assert verify(out, codec="mpeg2", runner=runner).passed  # type: ignore[arg-type]
+
+    def test_convert_trim_to_xdcam_reencodes(self, tmp_path: Path) -> None:
+        from vidfix import convert, verify
+
+        source = tmp_path / "m.mxf"
+        generate(source, fps="25", duration="2", res="1080p", codec="mpeg2")
+        out = tmp_path / "x.mxf"
+        plan = convert(source, out, codec="xdcam", duration="1")
+        assert not plan.stream_copy
+        assert verify(out, codec="xdcam", duration=1.0, pix_fmt="yuv422p").passed
+        assert _decodes(out)
+
+    @pytest.mark.parametrize("ext", ["ogv", "webm", "mp4", "mov", "mkv", "mxf", "avi"])
+    def test_progressive_files_verify_progressive(self, tmp_path: Path, ext: str) -> None:
+        from vidfix import verify
+
+        out = tmp_path / f"p.{ext}"
+        generate(out, fps="25", duration="0.5", res="320x240")
+        for kind in _probe_runners():
+            result = verify(out, field_order="progressive", runner=_runner(kind))  # type: ignore[arg-type]
+            assert result.passed, (ext, kind, result.checks)
+
+    @pytest.mark.parametrize(
+        ("flag", "ext", "field_order"),
+        [
+            ("--progressive", "mkv", "progressive"),
+            ("--progressive", "mp4", "progressive"),
+            ("--interlaced", "mp4", "tff"),
+            (None, "mp4", "tff"),
+        ],
+    )
+    def test_preset_interlace_override(
+        self, tmp_path: Path, flag: str | None, ext: str, field_order: str
+    ) -> None:
+        from vidfix import verify
+
+        out = tmp_path / f"b.{ext}"
+        _run_cli(
+            ["generate", "--preset", "broadcast-1080i", "--duration", "0.5",
+             *([flag] if flag else []), "-o", str(out)]
+        )  # fmt: skip
+        assert verify(out, field_order=field_order, res="1920x1080").passed
+        assert _decodes(out)
+
+
+class TestSecondReviewRealFfmpeg:
+    def test_23976_source_converts_to_xdcam_without_ffprobe(self, tmp_path: Path) -> None:
+        from vidfix import convert, verify
+        from vidfix.core.ffmpeg import FFmpegRunner
+
+        source = tmp_path / "s.mxf"
+        generate(source, fps="23.976", duration="1", res="1080p", codec="mpeg2")
+        banner_only = FFmpegRunner(ffprobe_path="")
+        assert probe(source, runner=banner_only).fps == "24000/1001"
+        out = tmp_path / "x.mxf"
+        convert(source, out, codec="xdcam", runner=banner_only)
+        result = verify(out, codec="xdcam", fps="23.976", runner=banner_only)
+        assert result.passed, result.checks
+        assert _decodes(out)
+
+    @pytest.mark.parametrize("fps", ["23.976", "24", "30", "50", "59.94", "60"])
+    @pytest.mark.parametrize(
+        ("codec", "ext"), [("h264", "mp4"), ("mpeg2", "mpg"), ("xdcam", "mxf")]
+    )
+    def test_interlaced_refused_at_other_rates(
+        self, tmp_path: Path, codec: str, ext: str, fps: str
+    ) -> None:
+        from vidfix.exceptions import InvalidSpecError
+
+        out = tmp_path / f"i.{ext}"
+        with pytest.raises(InvalidSpecError, match="runs at"):
+            generate(out, fps=fps, duration="0.5", res="1080p", codec=codec, interlaced=True)
+        assert not out.exists()
+
+    @pytest.mark.parametrize("fps", ["25", "29.97"])
+    @pytest.mark.parametrize(
+        ("codec", "ext"), [("h264", "mp4"), ("mpeg2", "mpg"), ("xdcam", "mxf")]
+    )
+    def test_interlaced_writes_at_25_and_2997(
+        self, tmp_path: Path, codec: str, ext: str, fps: str
+    ) -> None:
+        from vidfix import verify
+
+        out = tmp_path / f"i.{ext}"
+        generate(out, fps=fps, duration="0.5", res="1080p", codec=codec, interlaced=True)
+        assert verify(out, field_order="tff", fps=fps).passed
+        assert _decodes(out)

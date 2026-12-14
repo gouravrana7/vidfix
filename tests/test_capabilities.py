@@ -16,7 +16,7 @@ from vidfix.core.capabilities import (
     validate_codec,
     validate_fps,
     validate_interlaced,
-    validate_xdcam_res,
+    validate_xdcam,
 )
 from vidfix.core.duration import Resolution
 from vidfix.exceptions import InvalidSpecError
@@ -125,12 +125,39 @@ class TestXdcam:
 
     @pytest.mark.parametrize("res", [Resolution(1920, 1080), Resolution(1280, 720)])
     def test_hd_sizes_pass(self, res: Resolution) -> None:
-        validate_xdcam_res(res)
+        validate_xdcam(res)
 
     @pytest.mark.parametrize("res", [Resolution(3840, 2160), Resolution(160, 120)])
     def test_other_sizes_rejected(self, res: Resolution) -> None:
         with pytest.raises(InvalidSpecError, match="1920x1080 or 1280x720"):
-            validate_xdcam_res(res)
+            validate_xdcam(res)
+
+    @pytest.mark.parametrize(
+        ("res", "fps"),
+        [
+            (Resolution(1920, 1080), Fraction(25)),
+            (Resolution(1920, 1080), Fraction(30000, 1001)),
+            (Resolution(1920, 1080), Fraction(24000, 1001)),
+            (Resolution(1280, 720), Fraction(50)),
+            (Resolution(1280, 720), Fraction(60000, 1001)),
+        ],
+    )
+    def test_broadcast_rates_pass(self, res: Resolution, fps: Fraction) -> None:
+        validate_xdcam(res, fps)
+
+    @pytest.mark.parametrize(
+        ("res", "fps", "shown"),
+        [
+            (Resolution(1920, 1080), Fraction(50), "not 50"),
+            (Resolution(1920, 1080), Fraction(60), "not 60"),
+            (Resolution(1920, 1080), Fraction(30), "not 30"),
+            (Resolution(1280, 720), Fraction(60), "50, 59.94 fps"),
+            (Resolution(1280, 720), Fraction(25), "not 25"),
+        ],
+    )
+    def test_other_rates_rejected(self, res: Resolution, fps: Fraction, shown: str) -> None:
+        with pytest.raises(InvalidSpecError, match=shown):
+            validate_xdcam(res, fps)
 
 
 class TestInterlaced:
@@ -171,3 +198,89 @@ class TestInterlaced:
         with pytest.raises(InvalidSpecError, match="720"):
             validate_interlaced(codec, output, Resolution(1280, 720))
         validate_interlaced(codec, output, Resolution(1920, 1080))
+
+
+XDCAM_RATES = {
+    "23.976": Fraction(24000, 1001),
+    "24": Fraction(24),
+    "25": Fraction(25),
+    "29.97": Fraction(30000, 1001),
+    "30": Fraction(30),
+    "50": Fraction(50),
+    "59.94": Fraction(60000, 1001),
+    "60": Fraction(60),
+}
+XDCAM_VALID = {
+    (1080, "23.976"),
+    (1080, "25"),
+    (1080, "29.97"),
+    (720, "50"),
+    (720, "59.94"),
+}
+
+
+class TestXdcamEverySizeAndRate:
+    @pytest.mark.parametrize("rate", list(XDCAM_RATES))
+    @pytest.mark.parametrize(
+        "res",
+        [
+            Resolution(1920, 1080),
+            Resolution(1280, 720),
+            Resolution(720, 576),
+            Resolution(3840, 2160),
+        ],
+    )
+    def test_matrix(self, res: Resolution, rate: str) -> None:
+        if res.height not in (1080, 720):
+            with pytest.raises(InvalidSpecError, match="1920x1080 or 1280x720"):
+                validate_xdcam(res, XDCAM_RATES[rate])
+        elif (res.height, rate) in XDCAM_VALID:
+            validate_xdcam(res, XDCAM_RATES[rate])
+        else:
+            with pytest.raises(InvalidSpecError, match=f"not {rate}"):
+                validate_xdcam(res, XDCAM_RATES[rate])
+
+
+INTERLACE_RATES = {
+    "23.976": Fraction(24000, 1001),
+    "24": Fraction(24),
+    "25": Fraction(25),
+    "29.97": Fraction(30000, 1001),
+    "30": Fraction(30),
+    "50": Fraction(50),
+    "59.94": Fraction(60000, 1001),
+    "60": Fraction(60),
+}
+
+
+class TestInterlacedRateMatrix:
+    @pytest.mark.parametrize("rate", list(INTERLACE_RATES))
+    @pytest.mark.parametrize(
+        ("codec", "output"),
+        [("h264", "o.mp4"), ("h264", "o.ts"), ("mpeg2", "o.mpg"), ("xdcam", "o.mxf")],
+    )
+    def test_only_25_and_2997(self, codec: str, output: str, rate: str) -> None:
+        fps = INTERLACE_RATES[rate]
+        if rate in ("25", "29.97"):
+            validate_interlaced(codec, output, Resolution(1920, 1080), fps)
+        else:
+            with pytest.raises(InvalidSpecError, match=f"not {rate}; use --fps 25"):
+                validate_interlaced(codec, output, Resolution(1920, 1080), fps)
+
+    def test_no_rate_skips_rate_check(self) -> None:
+        validate_interlaced("h264", "o.mp4", Resolution(1920, 1080))
+
+
+class TestInterlaceErrorOrder:
+    @pytest.mark.parametrize(
+        ("codec", "output", "res", "fps", "message"),
+        [("h264", "o.mkv", Resolution(1920, 1080), Fraction(30), "in .mkv is not supported"),
+         ("h265", "o.mp4", Resolution(1280, 720), Fraction(50), "h265 in .mp4 is not supported"),
+         ("h264", "o.mp4", Resolution(1280, 720), Fraction(30), "720-line"),
+         ("h264", "o.mp4", Resolution(1920, 1080), Fraction(30), "not 30")],
+    )  # fmt: skip
+    def test_container_then_size_then_rate(
+        self, codec: str, output: str, res: Resolution, fps: Fraction, message: str
+    ) -> None:
+        with pytest.raises(InvalidSpecError, match=message):
+            validate_interlaced(codec, output, res, fps)

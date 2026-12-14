@@ -660,6 +660,16 @@ class TestMenus:
     def test_is_terminal_false_under_pytest(self) -> None:
         assert interactive._is_terminal() is False
 
+    @pytest.mark.parametrize("flag", ["--interlaced", "--progressive"])
+    def test_summary_shows_scan_switch(self, flag: str) -> None:
+        from rich.console import Console
+
+        console = Console(record=True, width=80)
+        console.print(interactive.summary(["generate", flag, "-o", "o.mp4"]))
+        text = console.export_text()
+        assert flag.lstrip("-") in text
+        assert "yes" in text
+
     def test_summary_rows(self) -> None:
         from rich.console import Console
 
@@ -1098,6 +1108,43 @@ class TestBroadcastExtras:
         preset = interactive.get_preset("xdcam-1080i50")
         assert interactive.ask_broadcast("o.mxf", None, "25", preset) == []
         assert "Interlaced? (top field first)" not in spy.menus
+        assert "Make it progressive instead? (whole frames)" not in spy.menus
+
+    def test_progressive_choice_not_undone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [True, ""])
+        assert interactive.ask_broadcast("o.mp4", None, "25", {}, progressive=True) == []
+        assert "Interlaced? (top field first)" not in spy.menus
+
+    @pytest.mark.parametrize(
+        ("preset", "progressive", "asked"),
+        [({"interlaced": "false"}, False, True), ({}, False, True), ({}, True, False),
+         ({"interlaced": "true"}, False, False), ({"interlaced": "false"}, True, False)],
+    )  # fmt: skip
+    def test_interlace_question_per_preset(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        preset: dict[str, str],
+        progressive: bool,
+        asked: bool,
+    ) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [True, False, ""])
+        interactive.ask_broadcast("o.mp4", None, "25", preset, progressive=progressive)
+        assert ("Interlaced? (top field first)" in spy.menus) is asked
+
+    @pytest.mark.parametrize(
+        ("rate", "offered"),
+        [("23.976", False), ("24", False), ("25", True), ("29.97", True), ("30", False),
+         ("50", False), ("59.94", False), ("60", False)],
+    )  # fmt: skip
+    def test_interlace_offered_only_at_interlaced_rates(
+        self, monkeypatch: pytest.MonkeyPatch, rate: str, offered: bool
+    ) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [True, False, ""])
+        interactive.ask_broadcast("o.mp4", None, rate, {})
+        assert ("Interlaced? (top field first)" in spy.menus) is offered
 
     def test_xdcam_codec_only_at_hd_sizes(self) -> None:
         assert "xdcam" in interactive._codec_choices("o.mxf")
@@ -1105,6 +1152,21 @@ class TestBroadcastExtras:
         assert "xdcam" not in interactive._codec_choices(
             "o.mxf", interactive.Resolution(3840, 2160)
         )
+
+    def test_xdcam_codec_only_at_xdcam_rates(self) -> None:
+        hd = interactive.Resolution(1920, 1080)
+        assert "xdcam" in interactive._codec_choices("o.mxf", hd, "29.97")
+        assert "xdcam" not in interactive._codec_choices("o.mxf", hd, "50")
+        assert "xdcam" in interactive._codec_choices(
+            "o.mxf", interactive.Resolution(1280, 720), "50"
+        )
+
+    def test_fps_menu_after_xdcam_preset(self) -> None:
+        parse = interactive._fps_parser("o.mxf", interactive.get_preset("xdcam-1080i50"))
+        assert parse("25") == 25
+        with pytest.raises(interactive.VidfixError, match="not 50"):
+            parse("50")
+        assert interactive._fps_parser("o.mxf", {"codec": "xdcam"})("50") == 50
 
     def test_frame_size_picks_first_valid(self) -> None:
         assert interactive._frame_size(None, "nope", "720p") == interactive.Resolution(1280, 720)
@@ -1172,6 +1234,11 @@ class TestPresetsFitTheOutput:
             with pytest.raises(interactive.VidfixError):
                 parse(bad)
 
+    def test_res_menu_after_xdcam_preset_checks_rate(self) -> None:
+        parse = interactive._res_parser(interactive.get_preset("xdcam-1080i50"), "50")
+        with pytest.raises(interactive.VidfixError, match="not 50"):
+            parse("1080p")
+
     def test_res_menu_after_plain_preset(self) -> None:
         parse = interactive._res_parser(interactive.get_preset("web-720p"))
         assert parse("4k") == interactive.Resolution(3840, 2160)
@@ -1180,7 +1247,7 @@ class TestPresetsFitTheOutput:
         spy = Spy(monkeypatch)
         Script(
             monkeypatch,
-            ["", "o.mxf", "", "xdcam-1080i50", "", "", "", "", "", "", "", ""],
+            ["", "o.mxf", "", "xdcam-1080i50", "", "", "", "", "", "", "", "", ""],
         )
         argv = interactive.generate_flow()
         assert spy.menus["Resolution"][0] == ["preset", "1080p"]
@@ -1202,3 +1269,207 @@ class TestPresetsFitTheOutput:
             "00:00:00:00",
         ]
         assert spy.menus["Start timecode in the file"][0][1] == "00:00:00:00"
+
+
+class TestXdcamWizardMatrix:
+    @pytest.mark.parametrize(
+        "rate", ["23.976", "24", "25", "29.97", "30", "50", "59.94", "60", None]
+    )
+    @pytest.mark.parametrize("height", [1080, 720, 480])
+    def test_codec_menu(self, height: int, rate: str | None) -> None:
+        size = {1080: (1920, 1080), 720: (1280, 720), 480: (854, 480)}[height]
+        offered = "xdcam" in interactive._codec_choices(
+            "o.mxf", interactive.Resolution(*size), rate
+        )
+        valid = {
+            1080: {"23.976", "25", "29.97", None},
+            720: {"50", "59.94", None},
+            480: set(),
+        }
+        assert offered is (rate in valid[height])
+
+    @pytest.mark.parametrize("rate", ["23.976", "24", "25", "29.97", "30", "50", "59.94", "60"])
+    @pytest.mark.parametrize("preset", ["xdcam-1080i50", "xdcam-1080i5994", "broadcast-1080i"])
+    def test_fps_menu_after_interlaced_preset(self, preset: str, rate: str) -> None:
+        output = "o.mxf" if "xdcam" in preset else "o.mp4"
+        parse = interactive._fps_parser(output, interactive.get_preset(preset))
+        if rate in ("25", "29.97"):
+            parse(rate)
+        else:
+            with pytest.raises(interactive.VidfixError):
+                parse(rate)
+
+    @pytest.mark.parametrize("rate", ["23.976", "24", "25", "29.97", "30", "50", "59.94", "60"])
+    def test_fps_menu_after_progressive_xdcam_preset(self, rate: str) -> None:
+        preset = {"codec": "xdcam", "res": "1920x1080"}
+        parse = interactive._fps_parser("o.mxf", preset)
+        if rate in ("23.976", "25", "29.97", "50", "59.94"):
+            parse(rate)
+        else:
+            with pytest.raises(interactive.VidfixError, match="XDCAM HD422 runs at"):
+                parse(rate)
+
+    @pytest.mark.parametrize(
+        ("res", "rate", "ok"),
+        [("1080p", "50", False), ("720p", "50", True), ("720p", "59.94", True),
+         ("1080p", "25", True), ("720p", "25", False)],
+    )  # fmt: skip
+    def test_res_menu_after_progressive_xdcam_preset(self, res: str, rate: str, ok: bool) -> None:
+        parse = interactive._res_parser({"codec": "xdcam", "res": "1920x1080"}, rate)
+        if ok:
+            parse(res)
+        else:
+            with pytest.raises(interactive.VidfixError):
+                parse(res)
+
+
+class TestProgressiveFirst:
+    @pytest.mark.parametrize("preset", ["broadcast-1080i", "xdcam-1080i50", "xdcam-1080i5994"])
+    @pytest.mark.parametrize("make_progressive", [True, False])
+    def test_interlaced_preset_asks(
+        self, monkeypatch: pytest.MonkeyPatch, preset: str, make_progressive: bool
+    ) -> None:
+        settings = interactive.get_preset(preset)
+        Script(monkeypatch, [make_progressive])
+        pd, flags = interactive.ask_progressive(settings)
+        if make_progressive:
+            assert ("interlaced" in pd, flags) == (False, ["--progressive"])
+            assert settings["interlaced"] == "true"
+        else:
+            assert (pd, flags) == (settings, [])
+
+    @pytest.mark.parametrize("preset", ["pal25", "web-720p", None])
+    def test_other_presets_not_asked(
+        self, monkeypatch: pytest.MonkeyPatch, preset: str | None
+    ) -> None:
+        spy = Spy(monkeypatch)
+        settings = interactive.get_preset(preset) if preset else {}
+        assert interactive.ask_progressive(settings) == (settings, [])
+        assert spy.menus == {}
+
+    @pytest.mark.parametrize(
+        ("progressive", "fps", "ok"),
+        [(True, "50", True), (True, "60", True), (True, "25", True),
+         (False, "50", False), (False, "25", True), (False, "29.97", True)],
+    )  # fmt: skip
+    def test_fps_rule_follows_choice(
+        self, monkeypatch: pytest.MonkeyPatch, progressive: bool, fps: str, ok: bool
+    ) -> None:
+        Script(monkeypatch, [progressive])
+        pd, _ = interactive.ask_progressive(interactive.get_preset("broadcast-1080i"))
+        parse = interactive._fps_parser("o.mp4", pd)
+        if ok:
+            parse(fps)
+        else:
+            with pytest.raises(interactive.VidfixError):
+                parse(fps)
+
+    def test_generate_flow_progressive_from_1080i_preset(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, ["", "o.mp4", "", "broadcast-1080i", True, "50", *[""] * 12])
+        argv = interactive.generate_flow()
+        assert "--progressive" in argv
+        assert argv[argv.index("--fps") + 1] == "50"
+        assert "h265" in spy.menus["Codec"][0]
+
+
+class TestInterlacedCodecMenu:
+    @pytest.mark.parametrize(
+        ("output", "expected"),
+        [("o.mp4", ["auto", "h264"]), ("o.mov", ["auto", "h264"]),
+         ("o.ts", ["auto", "h264", "mpeg2"]),
+         ("o.avi", ["auto", "h264"]), ("o.mpg", ["auto", "mpeg2"]),
+         ("o.mxf", ["auto", "mpeg2", "xdcam"]), ("o.mkv", ["auto"]), ("o.webm", ["auto"])],
+    )  # fmt: skip
+    def test_only_codecs_that_interlace_there(self, output: str, expected: list[str]) -> None:
+        hd = interactive.Resolution(1920, 1080)
+        assert interactive._codec_choices(output, hd, "25", interlaced=True) == expected
+
+    def test_progressive_keeps_full_menu(self) -> None:
+        hd = interactive.Resolution(1920, 1080)
+        assert "h265" in interactive._codec_choices("o.mp4", hd, "25", interlaced=False)
+
+    def test_generate_flow_with_1080i_preset_filters_codecs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, ["", "o.mp4", "", "broadcast-1080i", False, *[""] * 12])
+        argv = interactive.generate_flow()
+        assert spy.menus["Codec"][0] == ["auto", "h264"]
+        assert "--progressive" not in argv
+
+
+class TestPresetFpsChecked:
+    @pytest.mark.parametrize(
+        ("settings", "fits"),
+        [({"fps": "30", "interlaced": "true"}, False),
+         ({"fps": "25", "interlaced": "true"}, True),
+         ({"fps": "29.97", "interlaced": "true"}, True),
+         ({"fps": "50", "interlaced": "true"}, False),
+         ({"fps": "30"}, True), ({"fps": "60", "codec": "xdcam"}, False),
+         ({"fps": "50", "codec": "xdcam"}, True)],
+    )  # fmt: skip
+    def test_preset_rate_checked_against_its_rules(
+        self, settings: dict[str, str], fits: bool
+    ) -> None:
+        output = "o.mxf" if settings.get("codec") == "xdcam" else "o.mp4"
+        assert interactive._preset_fits(settings, output) is fits
+
+
+class TestPresetEntryChecked:
+    def test_preset_entry_offered_when_valid(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [""])
+        assert interactive.ask_spec("fps", interactive.parse_fps, ["25"], preset_value="25") is None
+        assert spy.menus["fps"][0][0] == "preset"
+
+    def test_preset_entry_hidden_when_invalid(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, ["720p"])
+        parse = interactive._res_parser({"codec": "xdcam"}, "50")
+        answer = interactive.ask_spec(
+            "Resolution", parse, ["1080p", "720p"], preset_value="1920x1080"
+        )
+        assert answer == "720p"
+        assert spy.menus["Resolution"][0] == ["720p"]
+
+    @pytest.mark.parametrize(
+        ("fps", "sizes", "pick"),
+        [("25", ["preset", "1080p"], "preset"), ("50", ["720p"], "720p")],
+    )
+    def test_progressive_xdcam_preset_res_menu(
+        self, monkeypatch: pytest.MonkeyPatch, fps: str, sizes: list[str], pick: str
+    ) -> None:
+        spy = Spy(monkeypatch)
+        Script(
+            monkeypatch, ["", "o.mxf", "", "xdcam-1080i50", True, fps, *[""] * 3, pick, *[""] * 12]
+        )
+        argv = interactive.generate_flow()
+        assert spy.menus["Resolution"][0] == sizes
+        assert ("--res" in argv) is (fps == "50")
+        if fps == "50":
+            assert spy.menus["Resolution"][1]["720p"] == "the preset's 1920x1080 doesn't fit here"
+
+    def test_rejected_preset_without_options_has_no_hint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, ["720p"])
+        parse = interactive._res_parser({"codec": "xdcam"}, "50")
+        assert interactive.ask_spec("Res", parse, ["1080p"], preset_value="1920x1080") == "720p"
+        assert spy.menus["Res"] == ([], {"skip": "leave this out"})
+
+    @pytest.mark.parametrize(
+        ("settings", "fits"),
+        [({"codec": "xdcam", "res": "1920x1080", "fps": "50"}, False),
+         ({"codec": "xdcam", "res": "1920x1080", "fps": "25"}, True),
+         ({"codec": "xdcam", "res": "1280x720", "fps": "50"}, True),
+         ({"codec": "xdcam", "res": "1280x720", "fps": "25"}, False),
+         ({"codec": "xdcam", "fps": "50"}, True), ({"codec": "xdcam", "res": "1920x1080"}, True)],
+    )  # fmt: skip
+    def test_xdcam_preset_size_and_rate_together(
+        self, settings: dict[str, str], fits: bool
+    ) -> None:
+        assert interactive._preset_fits(settings, "o.mxf") is fits

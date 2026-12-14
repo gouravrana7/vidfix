@@ -216,6 +216,17 @@ class TestRunnerDiscovery:
         assert find_ffprobe(str(tmp_path / "ffmpeg")) == "/usr/bin/ffprobe"
         assert find_ffprobe() == "/usr/bin/ffprobe"
 
+    @pytest.mark.parametrize(
+        ("ffmpeg_name", "ffprobe_name"),
+        [("ffmpeg-macos-aarch64-v9.0", "ffprobe"), ("ffmpeg-win-x86_64-v7.1.EXE", "ffprobe.exe")],
+    )
+    def test_ffprobe_beside_versioned_ffmpeg(
+        self, tmp_path: Path, ffmpeg_name: str, ffprobe_name: str
+    ) -> None:
+        (tmp_path / ffmpeg_name).touch()
+        (tmp_path / ffprobe_name).touch()
+        assert find_ffprobe(str(tmp_path / ffmpeg_name)) == str(tmp_path / ffprobe_name)
+
     def test_run_missing_binary_raises(self) -> None:
         runner = FFmpegRunner(ffmpeg_path="/definitely/not/here/ffmpeg")
         with pytest.raises(Exception) as excinfo:
@@ -269,3 +280,32 @@ class TestRunFailure:
         with pytest.raises(ConversionError) as excinfo:
             runner.run(["-i", "nope"])
         assert "boom" in (excinfo.value.stderr or "")
+
+
+class TestFfprobeBesideFfmpegMatrix:
+    @pytest.mark.parametrize("beside", [True, False])
+    @pytest.mark.parametrize(
+        ("ffmpeg_name", "ffprobe_name"),
+        [
+            ("ffmpeg", "ffprobe"),
+            ("ffmpeg.exe", "ffprobe.exe"),
+            ("ffmpeg.EXE", "ffprobe.exe"),
+            ("ffmpeg-macos-aarch64-v9.0", "ffprobe"),
+            ("ffmpeg-linux-x86_64-v7.0.2", "ffprobe"),
+            ("ffmpeg-win-x86_64-v7.1.exe", "ffprobe.exe"),
+        ],
+    )
+    def test_names(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        ffmpeg_name: str,
+        ffprobe_name: str,
+        beside: bool,
+    ) -> None:
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+        (tmp_path / ffmpeg_name).touch()
+        if beside:
+            (tmp_path / ffprobe_name).touch()
+        found = find_ffprobe(str(tmp_path / ffmpeg_name))
+        assert found == (str(tmp_path / ffprobe_name) if beside else None)

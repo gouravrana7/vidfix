@@ -30,10 +30,12 @@ from rich.text import Text
 from vidfix.core.attach import SUBTITLE_EXTS
 from vidfix.core.capabilities import (
     INTERLACED_CODECS,
-    XDCAM_SIZES,
+    INTERLACED_FPS,
+    XDCAM_FPS,
     allowed_codecs,
     max_channels,
-    validate_xdcam_res,
+    validate_interlaced,
+    validate_xdcam,
 )
 from vidfix.core.caption import POSITIONS, validate_color
 from vidfix.core.duration import (
@@ -380,13 +382,27 @@ def _layout_choices(output: str) -> list[str]:
     return [c for c in AUDIO_CHANNEL_CHOICES if AUDIO_LAYOUTS.get(c, 2) <= cap]
 
 
-def _codec_choices(output: str, size: Resolution | None = None) -> list[str]:
-    """'auto' plus the codecs the output container can hold at this frame size."""
+def _codec_choices(
+    output: str, size: Resolution | None = None, rate: str | None = None, interlaced: bool = False
+) -> list[str]:
+    """'auto' plus the codecs the output container can hold at this frame size and rate
+    (and, for an interlaced preset, interlace there)."""
     allowed = allowed_codecs(output)
     pick = KNOWN_CODECS if allowed is None else [c for c in KNOWN_CODECS if c in allowed]
-    if size is not None and size not in XDCAM_SIZES:
+    if size is not None and not _xdcam_fits(size, rate):
         pick = [c for c in pick if c != "xdcam"]
+    if interlaced:
+        ext = Path(output).suffix.lower()
+        pick = [c for c in pick if ext in INTERLACED_CODECS.get(c, frozenset())]
     return ["auto", *pick]
+
+
+def _xdcam_fits(size: Resolution, rate: str | None) -> bool:
+    try:
+        validate_xdcam(size, parse_fps(rate) if rate else None)
+    except VidfixError:
+        return False
+    return True
 
 
 def _frame_size(*values: str | None) -> Resolution | None:
@@ -405,22 +421,36 @@ def _source_info(source: str) -> MediaInfo | None:
         return None
 
 
+def ask_progressive(preset: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """For an interlaced preset, ask first whether to make whole frames instead, so the
+    later fps/size/codec questions follow that choice."""
+    if preset.get("interlaced") == "true" and confirm(
+        "Make it progressive instead? (whole frames)"
+    ):
+        return {k: v for k, v in preset.items() if k != "interlaced"}, ["--progressive"]
+    return preset, []
+
+
 def ask_broadcast(
     output: str,
     codec: str | None,
     fps: str,
     preset: dict[str, str],
     size: Resolution | None = None,
+    progressive: bool = False,
 ) -> list[str]:
-    """Optional broadcast flags: interlaced and the file's start timecode."""
+    """Optional broadcast flags: interlaced (unless the preset or the user's earlier
+    progressive choice settles it) and the file's start timecode."""
     ext = Path(output).suffix.lower()
     effective = codec or preset.get("codec") or default_codec_for(output)
+    rate = parse_fps(fps)
     can_interlace = (
         ext in INTERLACED_CODECS.get(effective, frozenset())
         and preset.get("interlaced") != "true"
+        and not progressive
         and (size is None or size.height != 720)
+        and rate in INTERLACED_FPS
     )
-    rate = parse_fps(fps)
     can_tc = ext in TIMECODE_EXTS
     if not (can_interlace or can_tc) or not confirm(
         "Broadcast extras? (interlaced, start timecode)"
@@ -439,13 +469,25 @@ def ask_broadcast(
     return flags
 
 
-def _fps_parser(output: str) -> Callable[[str], object]:
-    """parse_fps plus the output format's frame-rate limit, so bad rates re-prompt."""
+XDCAM_RATES = frozenset().union(*XDCAM_FPS.values())
+
+
+def _fps_parser(output: str, preset: dict[str, str] | None = None) -> Callable[[str], object]:
+    """parse_fps plus the output format's frame-rate limit, and a preset's (interlaced:
+    25/29.97; xdcam: a rate some XDCAM size runs at), so bad rates re-prompt."""
     from vidfix.core.capabilities import validate_fps
+
+    preset = preset or {}
 
     def parse(raw: str) -> object:
         fps = parse_fps(raw)
         validate_fps(fps, output)
+        codec = preset.get("codec") or default_codec_for(output)
+        if preset.get("interlaced") == "true":
+            validate_interlaced(codec, output, fps=fps)
+        if codec == "xdcam" and fps not in XDCAM_RATES:
+            allowed = ", ".join(f"{float(rate):.5g}" for rate in sorted(XDCAM_RATES))
+            raise InvalidSpecError(f"XDCAM HD422 runs at {allowed} fps, not {raw}.")
         return fps
 
     return parse
@@ -522,9 +564,12 @@ def ask_spec(
     valid = [o for o in options if _accepts(parser, o)]
     hints = {"skip": "leave this out"}
     leave_out: str | None = None
-    if preset_value:
+    if preset_value and _accepts(parser, preset_value):
         leave_out = "preset"
         hints["preset"] = f"use the preset's value ({preset_value})"
+    elif preset_value:
+        if valid:
+            hints[valid[0]] = f"the preset's {preset_value} doesn't fit here"
     elif optional and not default:
         leave_out = skip
     choices = [leave_out, *valid] if leave_out else valid
@@ -616,14 +661,20 @@ def ask_output(default: str, suggest: set[str]) -> str:
 
 
 def _preset_fits(settings: dict[str, str], output: str) -> bool:
-    """Whether a preset can make ``output``: codec, interlacing and frame rate."""
+    """Whether a preset can make ``output``: codec, interlacing, frame rate, and an xdcam
+    preset's size at that rate."""
     codec = settings.get("codec") or default_codec_for(output)
     allowed = allowed_codecs(output)
     interlace_ok = settings.get("interlaced") != "true" or Path(
         output
     ).suffix.lower() in INTERLACED_CODECS.get(codec, frozenset())
-    fps_ok = "fps" not in settings or _accepts(_fps_parser(output), settings["fps"])
-    return (allowed is None or codec in allowed) and interlace_ok and fps_ok
+    fps_ok = "fps" not in settings or _accepts(_fps_parser(output, settings), settings["fps"])
+    xdcam_ok = (
+        codec != "xdcam"
+        or not {"fps", "res"} <= settings.keys()
+        or _accepts(_res_parser(settings, settings["fps"]), settings["res"])
+    )
+    return (allowed is None or codec in allowed) and interlace_ok and fps_ok and xdcam_ok
 
 
 def ask_preset(output: str) -> str | None:
@@ -639,13 +690,13 @@ def ask_preset(output: str) -> str | None:
     return None if choice == "none" else choice
 
 
-def _res_parser(preset: dict[str, str]) -> Callable[[str], Resolution]:
-    """parse_resolution plus the sizes an xdcam or interlaced preset allows."""
+def _res_parser(preset: dict[str, str], rate: str | None = None) -> Callable[[str], Resolution]:
+    """parse_resolution plus the sizes an xdcam (at ``rate``) or interlaced preset allows."""
 
     def parse(raw: str) -> Resolution:
         res = parse_resolution(raw)
         if preset.get("codec") == "xdcam":
-            validate_xdcam_res(res)
+            validate_xdcam(res, parse_fps(rate) if rate else None)
         if preset.get("interlaced") == "true" and res.height == 720:
             raise InvalidSpecError("720-line video is progressive only; this preset is 1080i.")
         return res
@@ -671,10 +722,10 @@ def convert_flow() -> list[str]:
         str(Path(source).with_stem(Path(source).stem + "_converted")), suggest=ENCODE_EXTS
     )
     preset = ask_preset(output)
-    pd = get_preset(preset) if preset else {}
+    pd, scan = ask_progressive(get_preset(preset) if preset else {})
     fps = ask_spec(
         "Target fps",
-        _fps_parser(output),
+        _fps_parser(output, pd),
         FPS_OPTIONS,
         preset_value=_pretty_fps(str(pd["fps"])) if "fps" in pd else None,
         skip="keep",
@@ -688,7 +739,7 @@ def convert_flow() -> list[str]:
     )
     res = ask_spec(
         "Target resolution",
-        _res_parser(pd),
+        _res_parser(pd, fps or pd.get("fps")),
         RES_OPTIONS,
         preset_value=str(pd.get("res") or "") or None,
         skip="keep",
@@ -709,8 +760,9 @@ def convert_flow() -> list[str]:
     )
     info = _source_info(source)
     size = _frame_size(res, pd.get("res"), info.resolution if info else None)
+    rate = fps or pd.get("fps") or (info.fps if info and info.fps != "0" else "30")
     codec_choice = (
-        "auto" if preset else choose("Codec", _codec_choices(output, size), default="auto")
+        "auto" if preset else choose("Codec", _codec_choices(output, size, rate), default="auto")
     )
     codec = None if codec_choice == "auto" else codec_choice
     audio = choose("Audio", ["keep", "tone", "silence", "none"], default="keep")
@@ -720,8 +772,7 @@ def convert_flow() -> list[str]:
         else choose("Audio channels", ["keep", *_layout_choices(output)], default="keep")
     )
     caption = ask_caption_flags()
-    rate = fps or pd.get("fps") or (info.fps if info and info.fps != "0" else "30")
-    broadcast = ask_broadcast(output, codec, rate, pd, size)
+    broadcast = ask_broadcast(output, codec, rate, pd, size, bool(scan))
     timecode = confirm("Burn in a running timecode?")
     return [
         "convert", source,
@@ -732,7 +783,7 @@ def convert_flow() -> list[str]:
         *(["--precise"] if precise else []), *(["--stretch"] if fit == "stretch" else []),
         *_opt("--audio", None if audio == "keep" else audio),
         *_opt("--audio-layout", None if layout == "keep" else layout),
-        *caption, *broadcast, *(["--timecode"] if timecode else []), "-o", output,
+        *caption, *scan, *broadcast, *(["--timecode"] if timecode else []), "-o", output,
     ]  # fmt: skip
 
 
@@ -770,10 +821,10 @@ def generate_flow() -> list[str]:
     output = ask_output("test.mp4", suggest=ENCODE_EXTS)
     pattern = choose("Pattern", PATTERN_CHOICES, default="smpte")
     preset = ask_preset(output)
-    pd = get_preset(preset) if preset else {}
+    pd, scan = ask_progressive(get_preset(preset) if preset else {})
     fps = ask_spec(
         "fps",
-        _fps_parser(output),
+        _fps_parser(output, pd),
         FPS_OPTIONS,
         default="" if "fps" in pd else "30",
         preset_value=_pretty_fps(str(pd["fps"])) if "fps" in pd else None,
@@ -787,14 +838,21 @@ def generate_flow() -> list[str]:
     )
     res = ask_spec(
         "Resolution",
-        _res_parser(pd),
+        _res_parser(pd, fps or pd.get("fps") or "30"),
         RES_OPTIONS,
         default="" if "res" in pd else "720p",
         preset_value=str(pd.get("res") or "") or None,
     )
     size = _frame_size(res, pd.get("res"))
+    rate = fps or pd.get("fps") or "30"
     codec_choice = (
-        "auto" if "codec" in pd else choose("Codec", _codec_choices(output, size), default="auto")
+        "auto"
+        if "codec" in pd
+        else choose(
+            "Codec",
+            _codec_choices(output, size, rate, pd.get("interlaced") == "true"),
+            default="auto",
+        )
     )
     codec = None if codec_choice == "auto" else codec_choice
     audio = choose("Audio", ["tone", "silence", "none"], default="tone")
@@ -804,14 +862,14 @@ def generate_flow() -> list[str]:
         else choose("Audio channels", _layout_choices(output), default="stereo")
     )
     caption = ask_caption_flags()
-    broadcast = ask_broadcast(output, codec, fps or pd.get("fps") or "30", pd, size)
+    broadcast = ask_broadcast(output, codec, rate, pd, size, bool(scan))
     timecode = confirm("Burn in frame counter/timestamp?")
     return [
         "generate", "--pattern", pattern,
         *_opt("--preset", preset), *_opt("--fps", fps), *_opt("--duration", duration),
         *_opt("--codec", codec),
         *_opt("--audio", None if audio == "tone" else audio), *_opt("--audio-layout", layout),
-        *_opt("--res", res), *caption, *broadcast,
+        *_opt("--res", res), *caption, *scan, *broadcast,
         *(["--timecode"] if timecode else []), "-o", output,
     ]  # fmt: skip
 
@@ -917,7 +975,9 @@ FLOWS: dict[str, Callable[[], list[str]]] = {
 }
 
 
-SWITCHES = frozenset({"--timecode", "--burn", "--smooth", "--precise", "--stretch", "--interlaced"})
+SWITCHES = frozenset(
+    {"--timecode", "--burn", "--smooth", "--precise", "--stretch", "--interlaced", "--progressive"}
+)
 
 READ_ONLY = frozenset({"verify", "info"})
 

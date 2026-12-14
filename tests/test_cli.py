@@ -187,6 +187,8 @@ class TestInterlacedCli:
             (["--preset", "broadcast-1080i"], True),
             (["--preset", "xdcam-1080i5994"], True),
             (["--preset", "pal25"], False),
+            (["--preset", "broadcast-1080i", "--progressive"], False),
+            (["--preset", "pal25", "--interlaced"], True),
         ],
     )
     def test_generate_interlaced_from_flag_or_preset(
@@ -635,3 +637,31 @@ class TestPresetListErrorCli:
         result = runner.invoke(cli.app, ["preset", "list"])
         assert result.exit_code == 1
         assert "bad user presets.yaml" in combined_output(result)
+
+
+class TestInterlacedFlagMatrix:
+    @pytest.mark.parametrize("preset", [None, "broadcast-1080i", "pal25"])
+    @pytest.mark.parametrize("flag", [None, "--interlaced", "--progressive"])
+    @pytest.mark.parametrize("command", ["generate", "convert"])
+    def test_explicit_flag_beats_preset(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        fake_probe: None,
+        command: str,
+        flag: str | None,
+        preset: str | None,
+    ) -> None:
+        if command == "generate":
+            rec = Recorder()
+            monkeypatch.setattr(cli.generate_mod, "generate", rec)
+            args = ["generate", "-o", "o.mp4"]
+        else:
+            rec = Recorder(ConvertPlan(args=[], stream_copy=False))
+            monkeypatch.setattr(cli.convert_mod, "convert", rec)
+            args = ["convert", "in.mp4", "-o", "o.mp4"]
+        args += [*(["--preset", preset] if preset else []), *([flag] if flag else [])]
+        assert runner.invoke(cli.app, args).exit_code == 0
+        expected = {"--interlaced": True, "--progressive": False}.get(
+            flag or "", preset == "broadcast-1080i"
+        )
+        assert rec.kwargs["interlaced"] is expected

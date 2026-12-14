@@ -18,13 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drop-frame label that does not exist) are stopped before anything is written.
 - **Interlaced output.** `--interlaced` writes top-field-first video, e.g.
   1080i50 or 1080i59.94, where the format can carry it (h264 in mp4/mov/ts/avi,
-  mpeg2 in mxf/mpg/ts).
+  mpeg2 in mxf/mpg/ts), at 25 or 29.97 fps only. `--progressive` keeps whole
+  frames even when the preset is interlaced (the wizard asks too).
 - **XDCAM HD422.** New codec `xdcam` for `.mxf`: 4:2:2, 50 Mb/s constant rate,
-  12-frame closed GOP, at 1920x1080 or 1280x720. Presets `xdcam-1080i50` and
+  closed GOP, at 1920x1080 (23.976, 25, 29.97 fps) or 1280x720 (50, 59.94
+  fps); other sizes and rates are stopped up front. Presets `xdcam-1080i50` and
   `xdcam-1080i5994`; `broadcast-1080i` is now really interlaced. MXF audio is
   24-bit.
 - **`verify` checks sound and scan too:** `--channels`, `--sample-rate`,
-  `--audio-tracks`, `--pix-fmt`, `--field-order`, `--start-tc`.
+  `--audio-tracks`, `--pix-fmt`, `--field-order`, `--start-tc`. `--codec xdcam`
+  passes only for 4:2:2 MPEG-2, not any MPEG-2 file.
 - `info` shows the start timecode and the scan (progressive / interlaced).
 - The wizard offers these as "Broadcast extras", and `xdcam` where the format and
   size allow it.
@@ -35,7 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `.mxf` audio is now 24-bit (`pcm_s24le`) for every MXF file, not only XDCAM.
 - The `broadcast-1080i` preset is now really interlaced, so it only works where
   interlaced video can be written (mp4, mov, ts, avi, mxf, mpg); `--preset
-  broadcast-1080i -o x.mkv` now stops with a clear message.
+  broadcast-1080i -o x.mkv` now stops with a clear message (add `--progressive`
+  to keep the preset with whole frames).
 - The wizard only offers presets that can make the chosen file.
 
 ### Fixed

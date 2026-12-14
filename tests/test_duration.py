@@ -128,3 +128,19 @@ class TestFormatSeconds:
     )
     def test_format(self, seconds: float, expected: str) -> None:
         assert format_seconds(seconds) == expected
+
+
+class TestFfmpegPrintedRates:
+    @pytest.mark.parametrize(
+        ("printed", "exact"),
+        [
+            ("23.98", Fraction(24000, 1001)),
+            ("23.976", Fraction(24000, 1001)),
+            ("29.97", Fraction(30000, 1001)),
+            ("59.94", Fraction(60000, 1001)),
+            ("24", Fraction(24)),
+            ("23.9", Fraction(239, 10)),
+        ],
+    )
+    def test_printed_rates_map_to_exact(self, printed: str, exact: Fraction) -> None:
+        assert parse_fps(printed) == exact

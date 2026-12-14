@@ -53,6 +53,8 @@ DROP_FRAME_RATES: dict[str, Fraction] = {
     "119.88": Fraction(120000, 1001),
 }
 
+FPS_ALIASES: dict[str, Fraction] = {"23.98": Fraction(24000, 1001)}
+
 _CLOCK_RE = re.compile(r"^(?:(?P<hours>\d+):)?(?P<minutes>\d{1,2}):(?P<seconds>\d{1,2}(?:\.\d+)?)$")
 _SECONDS_RE = re.compile(
     r"^(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)?$"
@@ -124,6 +126,8 @@ def parse_fps(spec: str | int | float | Fraction) -> Fraction:
 
     if text in DROP_FRAME_RATES:
         return DROP_FRAME_RATES[text]
+    if text in FPS_ALIASES:
+        return FPS_ALIASES[text]
 
     fraction = _FRACTION_RE.match(text)
     if fraction:

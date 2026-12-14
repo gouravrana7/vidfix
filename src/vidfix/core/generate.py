@@ -264,13 +264,13 @@ def build_generate_args(
     if image:
         audio = "none"
     if not audio_only and not image:
-        from vidfix.core.capabilities import validate_fps, validate_interlaced, validate_xdcam_res
+        from vidfix.core.capabilities import validate_fps, validate_interlaced, validate_xdcam
 
         validate_fps(fps, output)
         if codec == "xdcam":
-            validate_xdcam_res(res)
+            validate_xdcam(res, fps)
         if interlaced:
-            validate_interlaced(codec, output, res)
+            validate_interlaced(codec, output, res, fps)
     if start_tc is not None:
         drop_frame = check_start_tc(start_tc, fps, output, drop_frame)
 

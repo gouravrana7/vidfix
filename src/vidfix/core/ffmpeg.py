@@ -174,7 +174,7 @@ def find_ffprobe(ffmpeg_path: str | None = None) -> str | None:
     """
     if ffmpeg_path is not None:
         ffmpeg = Path(ffmpeg_path)
-        sibling = ffmpeg.with_name(f"ffprobe{ffmpeg.suffix}")
+        sibling = ffmpeg.with_name("ffprobe.exe" if ffmpeg.suffix.lower() == ".exe" else "ffprobe")
         if sibling.is_file():
             return str(sibling)
     return shutil.which("ffprobe")

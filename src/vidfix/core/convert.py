@@ -82,15 +82,15 @@ def build_convert_plan(
     codec = codec or default_codec_for(output)
     video_codec_args(codec, output)
     validate_layout(layout, output)
-    from vidfix.core.capabilities import validate_fps, validate_interlaced, validate_xdcam_res
+    from vidfix.core.capabilities import validate_fps, validate_interlaced, validate_xdcam
 
     if fps is not None:
         validate_fps(fps, output)
     size = res or Resolution(source.width, source.height)
     if codec == "xdcam":
-        validate_xdcam_res(size)
+        validate_xdcam(size, fps or source.fps_fraction)
     if interlaced:
-        validate_interlaced(codec, output, size)
+        validate_interlaced(codec, output, size, fps or source.fps_fraction)
     tc_args = []
     if start_tc is not None:
         check_start_tc(start_tc, fps or source.fps_fraction, output)
@@ -120,7 +120,7 @@ def build_convert_plan(
     copy_ok = Path(input_path).suffix.lower() == Path(output).suffix.lower() and can_copy_video(
         input_path, output, codec
     )
-    if only_trim and same_codec and copy_ok and not precise:
+    if only_trim and same_codec and copy_ok and not precise and codec != "xdcam":
         assert duration is not None
         args = ["-i", input_path, "-t", f"{duration}", "-c", "copy"]
         if no_audio:

@@ -15,6 +15,7 @@ from vidfix.exceptions import InvalidSpecError
 DEFAULT_FPS_TOLERANCE = 0.01
 DEFAULT_DURATION_TOLERANCE = 0.1
 FIELD_ORDER_CHOICES = ("progressive", "tff", "bff")
+XDCAM_PIX_FMT = "yuv422p"
 
 
 class PropertyCheck(BaseModel):
@@ -89,12 +90,16 @@ def check_specs(
         )
     if codec is not None:
         expected_name = CODEC_PROBE_NAMES.get(codec, codec)
+        actual_name = info.video_codec
+        if codec == "xdcam":
+            expected_name = f"{expected_name} ({XDCAM_PIX_FMT})"
+            actual_name = f"{actual_name} ({info.pix_fmt or 'unknown'})"
         checks.append(
             PropertyCheck(
                 name="codec",
                 expected=expected_name,
-                actual=info.video_codec,
-                passed=info.video_codec == expected_name,
+                actual=actual_name,
+                passed=actual_name == expected_name,
             )
         )
 
