@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from fractions import Fraction
 
+import pytest
+
 from vidfix.core.duration import Resolution
-from vidfix.core.probe import MediaInfo
+from vidfix.core.probe import AudioInfo, MediaInfo
 from vidfix.core.verify import check_specs
+from vidfix.exceptions import InvalidSpecError
 
 INFO = MediaInfo(
     path="clip.mp4",
@@ -67,3 +70,75 @@ class TestCombined:
         result = check_specs(INFO)
         assert result.passed
         assert result.checks == []
+
+
+BROADCAST = INFO.model_copy(
+    update={
+        "pix_fmt": "yuv422p",
+        "audio": AudioInfo(codec="pcm_s16le", sample_rate=48000, channels=2),
+        "audio_track_count": 4,
+        "timecode": "01:00:00;00",
+        "field_order": "tff",
+    }
+)
+
+
+class TestAudioAndPictureChecks:
+    def test_all_pass(self) -> None:
+        result = check_specs(
+            BROADCAST,
+            channels=2,
+            sample_rate=48000,
+            audio_tracks=4,
+            pix_fmt="yuv422p",
+            start_tc="01:00:00;00",
+        )
+        assert result.passed
+        assert [c.name for c in result.checks] == [
+            "channels",
+            "sample rate",
+            "audio tracks",
+            "pix_fmt",
+            "start timecode",
+        ]
+
+    def test_each_mismatch_fails(self) -> None:
+        for spec in (
+            {"channels": 6},
+            {"sample_rate": 44100},
+            {"audio_tracks": 1},
+            {"pix_fmt": "yuv420p"},
+            {"start_tc": "01:00:00:00"},
+        ):
+            assert not check_specs(BROADCAST, **spec).passed  # type: ignore[arg-type]
+
+    def test_missing_audio_and_timecode_fail(self) -> None:
+        result = check_specs(
+            INFO, channels=2, sample_rate=48000, audio_tracks=0, start_tc="01:00:00:00"
+        )
+        assert [(c.actual, c.passed) for c in result.checks] == [
+            ("no audio", False),
+            ("no audio", False),
+            ("0", True),
+            ("none", False),
+        ]
+
+    def test_unknown_pix_fmt(self) -> None:
+        check = check_specs(INFO, pix_fmt="yuv420p").checks[0]
+        assert (check.actual, check.passed) == ("unknown", False)
+
+
+class TestFieldOrderCheck:
+    def test_pass_and_fail(self) -> None:
+        assert check_specs(BROADCAST, field_order="tff").passed
+        failed = check_specs(BROADCAST, field_order="progressive")
+        assert (failed.checks[0].name, failed.checks[0].actual) == ("field order", "tff")
+        assert not failed.passed
+
+    def test_unknown_field_order_fails(self) -> None:
+        check = check_specs(INFO, field_order="progressive").checks[0]
+        assert (check.actual, check.passed) == ("unknown", False)
+
+    def test_bad_value_rejected(self) -> None:
+        with pytest.raises(InvalidSpecError, match="progressive, tff, bff"):
+            check_specs(INFO, field_order="interlaced")

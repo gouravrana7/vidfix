@@ -35,9 +35,24 @@ film23976:
   fps: 24000/1001
   timecode: ndf
 broadcast-1080i:
-  description: Broadcast 1080 PAL, 25 fps
+  description: Broadcast 1080i50 (PAL, 25 interlaced frames a second)
   fps: "25"
   res: 1920x1080
+  interlaced: true
+xdcam-1080i50:
+  description: XDCAM HD422 1080i50 in MXF (4:2:2, 50 Mb/s)
+  fps: "25"
+  res: 1920x1080
+  codec: xdcam
+  interlaced: true
+  timecode: ndf
+xdcam-1080i5994:
+  description: XDCAM HD422 1080i59.94 in MXF (4:2:2, 50 Mb/s), drop-frame timecode
+  fps: 30000/1001
+  res: 1920x1080
+  codec: xdcam
+  interlaced: true
+  timecode: df
 web-720p:
   description: Web-friendly 720p at 30 fps, h264
   fps: "30"

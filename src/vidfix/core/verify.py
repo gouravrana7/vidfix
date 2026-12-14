@@ -14,6 +14,7 @@ from vidfix.exceptions import InvalidSpecError
 
 DEFAULT_FPS_TOLERANCE = 0.01
 DEFAULT_DURATION_TOLERANCE = 0.1
+FIELD_ORDER_CHOICES = ("progressive", "tff", "bff")
 
 
 class PropertyCheck(BaseModel):
@@ -41,10 +42,20 @@ def check_specs(
     codec: str | None = None,
     fps_tolerance: float = DEFAULT_FPS_TOLERANCE,
     duration_tolerance: float = DEFAULT_DURATION_TOLERANCE,
+    channels: int | None = None,
+    sample_rate: int | None = None,
+    audio_tracks: int | None = None,
+    pix_fmt: str | None = None,
+    start_tc: str | None = None,
+    field_order: str | None = None,
 ) -> VerifyResult:
     """Pure comparison of probed metadata against expected specs."""
     if fps_tolerance < 0 or duration_tolerance < 0:
         raise InvalidSpecError("Tolerances can't be negative.")
+    if field_order is not None and field_order not in FIELD_ORDER_CHOICES:
+        raise InvalidSpecError(
+            f"Unknown field order {field_order!r}; expected one of: progressive, tff, bff."
+        )
     checks: list[PropertyCheck] = []
 
     if fps is not None:
@@ -87,6 +98,21 @@ def check_specs(
             )
         )
 
+    audio = info.audio
+    exact: list[tuple[str, object, object]] = [
+        ("channels", channels, audio.channels if audio else "no audio"),
+        ("sample rate", sample_rate, audio.sample_rate if audio else "no audio"),
+        ("audio tracks", audio_tracks, info.audio_track_count),
+        ("pix_fmt", pix_fmt, info.pix_fmt or "unknown"),
+        ("start timecode", start_tc, info.timecode or "none"),
+        ("field order", field_order, info.field_order or "unknown"),
+    ]
+    checks += [
+        PropertyCheck(name=name, expected=str(want), actual=str(got), passed=want == got)
+        for name, want, got in exact
+        if want is not None
+    ]
+
     return VerifyResult(path=info.path, passed=all(c.passed for c in checks), checks=checks)
 
 
@@ -98,6 +124,12 @@ def verify(
     codec: str | None = None,
     fps_tolerance: float = DEFAULT_FPS_TOLERANCE,
     duration_tolerance: float = DEFAULT_DURATION_TOLERANCE,
+    channels: int | None = None,
+    sample_rate: int | None = None,
+    audio_tracks: int | None = None,
+    pix_fmt: str | None = None,
+    start_tc: str | None = None,
+    field_order: str | None = None,
     runner: FFmpegRunner | None = None,
 ) -> VerifyResult:
     """Probe a file and check it against the given specs.
@@ -114,4 +146,10 @@ def verify(
         codec=codec,
         fps_tolerance=fps_tolerance,
         duration_tolerance=duration_tolerance,
+        channels=channels,
+        sample_rate=sample_rate,
+        audio_tracks=audio_tracks,
+        pix_fmt=pix_fmt,
+        start_tc=start_tc,
+        field_order=field_order,
     )

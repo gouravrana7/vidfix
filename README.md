@@ -187,7 +187,7 @@ disable). Drop-frame rates are handled as exact rationals
 | `--fps` | Target frame rate: `30`, `59.94`, `30000/1001` | keep source |
 | `--duration` | Target duration: `30s`, `1min`, `1:30`, `90` — trims or extends | keep source |
 | `--res` | Target resolution: `1280x720`, `720p`, `4k` | keep source |
-| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora` | fits the output container |
+| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora`, `xdcam` (broadcast HD422, `.mxf`, 1080/720) | fits the output container |
 | `--preset` | Preset name for defaults (`vidfix preset list`) | — |
 | `--smooth` | Motion-interpolate fps changes (minterpolate) | off |
 | `--extend-mode` | When target duration > source: `freeze` last frame or `loop` | `freeze` |
@@ -197,6 +197,8 @@ disable). Drop-frame rates are handled as exact rationals
 | `--precise` | Force re-encode for frame-accurate trims | off |
 | `--text` + `--position`/`--size`/`--color`/`--start`/`--end` | Burn a caption while converting (same options as `caption`) | — |
 | `--timecode` | Burn in a running timecode | off |
+| `--start-tc` | Start timecode stored in the file (`01:00:00:00`; `;00` = drop-frame); `--timecode` burn-in starts from it | none |
+| `--interlaced` | Interlaced, top field first (e.g. 1080i) | progressive |
 
 ### `vidfix generate` — synthetic fixtures from nothing
 
@@ -204,6 +206,8 @@ disable). Drop-frame rates are handled as exact rationals
 vidfix generate -o bars.mp4 --fps 59.94 --duration 30s --res 1080p
 vidfix generate -o count.mp4 --pattern testsrc --timecode    # running timecode overlay
 vidfix generate -o df.mp4 --preset df30 --timecode           # drop-frame HH:MM:SS;FF burn-in
+vidfix generate -o tc.mov --fps 29.97 --start-tc 01:00:00;00 --timecode  # file starts at 01:00:00;00
+vidfix generate -o xdcam.mxf --preset xdcam-1080i50          # XDCAM HD422 1080i50, 4:2:2 50 Mb/s
 vidfix generate -o red.mp4 --pattern solid:red --audio none
 vidfix generate -o surround.mp4 --audio-layout 5.1           # 6-channel audio
 vidfix generate -o tone.wav --duration 3s --audio-layout left  # audio-only file
@@ -211,8 +215,8 @@ vidfix generate -o card.png --res 1080p --text "SCENE 1"     # still test card
 ```
 
 Patterns: `smpte`, `color-bars`, `testsrc`, `gradient`, `solid:COLOR`.
-Audio: 440Hz `tone` (default), `silence`, `none` — any layout from `mono` to
-`7.1`, or `left`/`right` for channel-identification checks.
+Audio: 440Hz `tone` (default), `silence`, `none` at 48 kHz (the video standard) —
+any layout from `mono` to `7.1`, or `left`/`right` for channel-identification checks.
 
 The output extension picks the media kind: video (`.mp4`, `.mov`, …),
 audio-only (`.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`, `.aac`), or a still picture
@@ -225,10 +229,12 @@ audio-only (`.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`, `.aac`), or a stil
 | `--duration` | Duration: `30s`, `30 seconds`, `1min`, `1:30`, `90` | `5s` |
 | `--res` | Resolution: `1280x720`, `720p`, `4k` | `1280x720` |
 | `--pattern` | Test pattern: `smpte`, `color-bars`, `testsrc`, `gradient`, `solid:COLOR` | `smpte` |
-| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora` | fits the output container |
+| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora`, `xdcam` (broadcast HD422, `.mxf`, 1080/720) | fits the output container |
 | `--audio` | Audio track: `tone` (440Hz), `silence`, `none` | `tone` |
 | `--audio-layout` | Audio channels: `mono`, `stereo`, `5.1`, `7.1`, `left`, `right` | `mono` tone / `stereo` silence |
 | `--timecode` | Burn in running timecode (`HH:MM:SS:FF`; drop-frame `;FF` for NTSC) | off |
+| `--start-tc` | Start timecode stored in the file (`10:00:00:00`; `;00` = drop-frame); burn-in starts from it | none |
+| `--interlaced` | Interlaced, top field first (h264 in mp4/mov/ts/avi, mpeg2 in mxf/mpg/ts, xdcam) | progressive |
 | `--text` | Burn a caption into the video or picture | — |
 | `--position` | Caption placement: `top`/`center`/`bottom`, optionally `-left`/`-right` (9-point grid) | `bottom` |
 | `--size` / `--color` | Caption font size (`h/12`, pixels) and color (`white`, `yellow`, `#ff0000`) | `h/12` / `white` |
@@ -240,6 +246,7 @@ audio-only (`.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`, `.aac`), or a stil
 ```bash
 vidfix verify out.mp4 --fps 60 --duration 30s --res 1280x720 --codec h264
 vidfix verify out.mp4 --fps 29.97 --json | jq .passed
+vidfix verify out.mxf --codec xdcam --pix-fmt yuv422p --field-order tff --sample-rate 48000 --start-tc 10:00:00:00
 ```
 
 Prints a pass/fail table per property; exit code 0/1.
@@ -250,6 +257,10 @@ Prints a pass/fail table per property; exit code 0/1.
 | `--duration` | Expected duration | not checked |
 | `--res` | Expected resolution | not checked |
 | `--codec` | Expected video codec | not checked |
+| `--channels` / `--sample-rate` / `--audio-tracks` | Expected audio channels, sample rate (Hz), number of audio tracks | not checked |
+| `--pix-fmt` | Expected color format (`yuv420p`, `yuv422p`, …) | not checked |
+| `--field-order` | Expected scan: `progressive`, `tff` (top field first), `bff` | not checked |
+| `--start-tc` | Expected start timecode stored in the file | not checked |
 | `--fps-tolerance` | Allowed fps deviation | `0.01` |
 | `--duration-tolerance` | Allowed duration deviation in seconds | `0.1` |
 | `--json` | Machine-readable JSON instead of a table | off |
@@ -386,7 +397,9 @@ Built-in broadcast rate family:
 | `film24` | exact 24 | non-drop (`HH:MM:SS:FF`) |
 | `film23976` | 23.976 (24000/1001) | non-drop (`HH:MM:SS:FF`) |
 
-Plus `broadcast-1080i` (25 fps, 1920x1080) and `web-720p` (30 fps, 720p, h264).
+Plus `broadcast-1080i` (1080i50: 25 fps, 1920x1080, interlaced), `xdcam-1080i50` and
+`xdcam-1080i5994` (XDCAM HD422 in `.mxf`: 4:2:2, 50 Mb/s, interlaced), and `web-720p`
+(30 fps, 720p, h264). Presets can set `interlaced: true`.
 With `--timecode`, DF presets burn semicolon drop-frame notation and NDF/PAL/film
 presets colon notation, matching broadcast convention. Aliases (`alias: pal25`)
 work in user presets too. Add your own in `~/.config/vidfix/presets.yaml`;

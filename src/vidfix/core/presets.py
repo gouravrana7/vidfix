@@ -15,7 +15,9 @@ import yaml
 
 from vidfix.exceptions import PresetError
 
-PRESET_KEYS = frozenset({"description", "fps", "duration", "res", "codec", "timecode", "alias"})
+PRESET_KEYS = frozenset(
+    {"description", "fps", "duration", "res", "codec", "timecode", "interlaced", "alias"}
+)
 
 TIMECODE_MODES = ("df", "ndf")
 
@@ -50,7 +52,14 @@ def _load_yaml(text: str, origin: str) -> dict[str, Preset]:
             raise PresetError(
                 f"Preset {name!r} in {origin} has timecode {mode!r}; expected 'df' or 'ndf'."
             )
-        presets[str(name)] = {k: str(v) for k, v in settings.items()}
+        if not isinstance(settings.get("interlaced", False), bool):
+            raise PresetError(
+                f"Preset {name!r} in {origin} has interlaced {settings['interlaced']!r}; "
+                "expected true or false."
+            )
+        presets[str(name)] = {
+            k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in settings.items()
+        }
     return presets
 
 

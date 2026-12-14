@@ -7,7 +7,12 @@ from fractions import Fraction
 import pytest
 
 from vidfix.core.duration import Resolution
-from vidfix.core.generate import build_generate_args, timecode_filter, video_source
+from vidfix.core.generate import (
+    build_generate_args,
+    check_start_tc,
+    timecode_filter,
+    video_source,
+)
 from vidfix.exceptions import InvalidSpecError
 
 FPS30 = Fraction(30)
@@ -78,11 +83,118 @@ class TestTimecodeFilter:
             timecode_filter(Fraction(25), None, drop_frame=True)
 
 
+class TestStartTimecode:
+    @pytest.mark.parametrize(
+        ("tc", "fps", "drop"),
+        [
+            ("01:00:00:00", FPS30, False),
+            ("01:00:00;00", DF30, True),
+            ("10:59:59:24", Fraction(25), False),
+            ("00:10:00;00", DF30, True),
+            ("00:01:00;02", DF30, True),
+            ("00:01:00;04", Fraction(60000, 1001), True),
+            ("23:59:59:29", DF30, False),
+        ],
+    )
+    def test_valid(self, tc: str, fps: Fraction, drop: bool) -> None:
+        assert check_start_tc(tc, fps, "out.mov") is drop
+
+    @pytest.mark.parametrize(
+        ("tc", "fps", "message"),
+        [
+            ("1:00:00:00", FPS30, "HH:MM:SS:FF"),
+            ("01:00:00.00", FPS30, "HH:MM:SS:FF"),
+            ("24:00:00:00", FPS30, "hours"),
+            ("01:60:00:00", FPS30, "minutes"),
+            ("01:00:60:00", FPS30, "seconds"),
+            ("01:00:00:25", Fraction(25), "frame"),
+            ("01:00:00;00", Fraction(25), "29.97"),
+            ("00:01:00;01", DF30, "skips"),
+            ("00:01:00;03", Fraction(60000, 1001), "skips"),
+        ],
+    )
+    def test_invalid(self, tc: str, fps: Fraction, message: str) -> None:
+        with pytest.raises(InvalidSpecError, match=message):
+            check_start_tc(tc, fps, "out.mov")
+
+    def test_conflicting_drop_frame_rejected(self) -> None:
+        with pytest.raises(InvalidSpecError, match="drop-frame"):
+            check_start_tc("01:00:00:00", DF30, "out.mov", drop_frame=True)
+        with pytest.raises(InvalidSpecError, match="drop-frame"):
+            check_start_tc("01:00:00;00", DF30, "out.mov", drop_frame=False)
+
+    @pytest.mark.parametrize("output", ["out.ts", "out.mpg", "out.m4v", "out.wav", "out.png"])
+    def test_container_without_timecode_rejected(self, output: str) -> None:
+        with pytest.raises(InvalidSpecError, match="start timecode") as error:
+            check_start_tc("01:00:00:00", FPS30, output)
+        assert str(error.value).startswith(f"{output[3:]} files can't")
+
+    def test_burn_in_starts_at_start_tc(self) -> None:
+        f = timecode_filter(DF30, None, drop_frame=True, start="01:02:03;04")
+        assert "timecode='01\\:02\\:03\\;04'" in f
+
+    def test_generate_writes_start_tc_and_burn_in(self) -> None:
+        args = build_generate_args("out.mov", DF30, 5.0, RES, timecode=True, start_tc="01:00:00;00")
+        assert args[args.index("-timecode") + 1] == "01:00:00;00"
+        vf = args[args.index("-vf") + 1]
+        assert "timecode='01\\:00\\:00\\;00'" in vf
+
+    def test_generate_start_tc_without_burn_in(self) -> None:
+        args = build_generate_args("out.mxf", Fraction(25), 5.0, RES, start_tc="10:00:00:00")
+        assert args[args.index("-timecode") + 1] == "10:00:00:00"
+        assert "-vf" not in args
+
+    def test_generate_start_tc_refused_for_audio_only(self) -> None:
+        with pytest.raises(InvalidSpecError, match="start timecode"):
+            build_generate_args("out.wav", FPS30, 5.0, RES, start_tc="01:00:00:00")
+
+
+HD = Resolution(1920, 1080)
+
+
+class TestBroadcastGenerate:
+    def test_interlaced_marks_fields_and_encodes_them(self) -> None:
+        args = build_generate_args("out.mp4", DF30, 5.0, HD, interlaced=True)
+        assert args[args.index("-vf") + 1] == "setfield=tff"
+        assert args[args.index("-flags") + 1] == "+ildct+ilme"
+
+    def test_interlaced_after_burn_in(self) -> None:
+        args = build_generate_args("out.ts", DF30, 5.0, HD, interlaced=True, timecode=True)
+        assert args[args.index("-vf") + 1].endswith(",setfield=tff")
+
+    def test_xdcam_1080i(self) -> None:
+        args = build_generate_args("out.mxf", Fraction(25), 5.0, HD, codec="xdcam", interlaced=True)
+        assert "yuv422p" in args
+        assert args[args.index("-flags") + 1] == "+cgop+ildct+ilme"
+        assert "pcm_s24le" in args
+
+    def test_xdcam_gop_at_29_97(self) -> None:
+        args = build_generate_args("out.mxf", DF30, 5.0, HD, codec="xdcam")
+        assert args[args.index("-g") + 1] == "15"
+
+    def test_720_interlaced_refused(self) -> None:
+        with pytest.raises(InvalidSpecError, match="720"):
+            build_generate_args("out.mp4", FPS30, 5.0, RES, interlaced=True)
+
+    def test_xdcam_wrong_size(self) -> None:
+        with pytest.raises(InvalidSpecError, match="1920x1080 or 1280x720"):
+            build_generate_args("out.mxf", Fraction(25), 5.0, Resolution(640, 360), codec="xdcam")
+
+    def test_interlaced_refused_where_unsupported(self) -> None:
+        with pytest.raises(InvalidSpecError, match="Interlaced"):
+            build_generate_args("out.mkv", FPS30, 5.0, HD, interlaced=True)
+
+    @pytest.mark.parametrize("output", ["out.wav", "out.png"])
+    def test_interlaced_needs_video(self, output: str) -> None:
+        with pytest.raises(InvalidSpecError, match="moving video"):
+            build_generate_args(output, FPS30, 5.0, HD, interlaced=True)
+
+
 class TestBuildGenerateArgs:
     def test_defaults(self) -> None:
         args = build_generate_args("out.mp4", FPS30, 5.0, RES)
         assert args[:3] == ["-f", "lavfi", "-i"]
-        assert "sine=frequency=440:sample_rate=44100:duration=5.0" in args
+        assert "sine=frequency=440:sample_rate=48000:duration=5.0" in args
         assert "libx264" in args
         assert args[-1] == "out.mp4"
         assert args[args.index("-t") + 1] == "5.0"
@@ -99,7 +211,7 @@ class TestBuildGenerateArgs:
     def test_silence_matches_the_tone_channel_count(self) -> None:
         """Silence and tone both default to mono, so swapping modes keeps the shape."""
         args = build_generate_args("out.mp4", FPS30, 5.0, RES, audio="silence")
-        assert any(a == "anullsrc=r=44100:cl=mono" for a in args)
+        assert any(a == "anullsrc=r=48000:cl=mono" for a in args)
 
     def test_webm_uses_opus(self) -> None:
         args = build_generate_args("out.webm", FPS30, 5.0, RES, codec="vp9")

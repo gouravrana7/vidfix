@@ -75,6 +75,8 @@ class MediaInfo(BaseModel):
     bitrate: int | None = None
     audio: AudioInfo | None = None
     audio_track_count: int = 0
+    timecode: str | None = None
+    field_order: str | None = None
 
     @property
     def fps_fraction(self) -> Fraction:
@@ -94,6 +96,26 @@ class MediaInfo(BaseModel):
         label = FPS_LABELS.get(self.fps_fraction)
         exact = f"{label}, {self.fps}" if label else self.fps
         return f"{self.fps_float:.3f} ({exact})"
+
+
+FIELD_ORDERS: dict[str, str] = {
+    "progressive": "progressive",
+    "tt": "tff",
+    "tb": "tff",
+    "bb": "bff",
+    "bt": "bff",
+}
+
+
+def _banner_field_order(qualifier: str) -> str | None:
+    """Field order from the pix_fmt qualifier, e.g. ``tv, bt709, top first``."""
+    if "progressive" in qualifier:
+        return "progressive"
+    if "top coded first" in qualifier or "top first" in qualifier:
+        return "tff"
+    if "bottom coded first" in qualifier or "bottom first" in qualifier:
+        return "bff"
+    return None
 
 
 def parse_ffprobe_json(payload: str, path: str) -> MediaInfo:
@@ -126,6 +148,7 @@ def parse_ffprobe_json(payload: str, path: str) -> MediaInfo:
             "fps": str(fps),
             "video_codec": video.get("codec_name", "unknown"),
             "pix_fmt": video.get("pix_fmt"),
+            "field_order": FIELD_ORDERS.get(str(video.get("field_order"))),
         }
 
     duration = _first_float(fmt.get("duration"), (video or {}).get("duration")) or 0.0
@@ -138,6 +161,16 @@ def parse_ffprobe_json(payload: str, path: str) -> MediaInfo:
             channels=audio.get("channels"),
         )
 
+    tagged = [fmt, *streams]
+    timecode = next(
+        (
+            str(value)
+            for item in tagged
+            for key, value in item.get("tags", {}).items()
+            if key.lower() == "timecode"
+        ),
+        None,
+    )
     demuxer = fmt.get("format_name", "unknown")
     brand = str(fmt.get("tags", {}).get("major_brand", "")).strip() or None
 
@@ -150,17 +183,20 @@ def parse_ffprobe_json(payload: str, path: str) -> MediaInfo:
         bitrate=_first_int(fmt.get("bit_rate")),
         audio=audio_info,
         audio_track_count=len(audio_streams),
+        timecode=timecode,
         **video_fields,
     )
 
 
 _BANNER_INPUT_RE = re.compile(r"Input #0, ([^,]+(?:,[^,]+)*?), from ")
 _BANNER_BRAND_RE = re.compile(r"major_brand\s*:\s*(\S+)")
+_BANNER_TIMECODE_RE = re.compile(r"^\s+timecode\s*:\s*(\S+)", re.MULTILINE | re.IGNORECASE)
 _BANNER_DURATION_RE = re.compile(
     r"Duration: (\d+):(\d{2}):(\d{2}(?:\.\d+)?)(?:, start: [\d.-]+)?, bitrate: (\d+|N/A)"
 )
 _BANNER_VIDEO_RE = re.compile(
-    r"Stream #\d+:\d+.*?: Video: (?P<codec>\w+)[^,]*, (?P<pix_fmt>\w+)(?:\([^)]*\))?, "
+    r"Stream #\d+:\d+.*?: Video: (?P<codec>\w+)[^,]*, (?P<pix_fmt>\w+)"
+    r"(?:\((?P<qualifier>(?:[^()]|\([^)]*\))*)\))?, "
     r"(?P<width>\d+)x(?P<height>\d+)(?P<rest>.*)"
 )
 _BANNER_FPS_RE = re.compile(r"(\d+(?:\.\d+)?) fps")
@@ -203,12 +239,14 @@ def parse_ffmpeg_banner(stderr: str, path: str) -> MediaInfo:
             "fps": str(parse_fps(fps_m.group(1))),
             "video_codec": video.group("codec"),
             "pix_fmt": video.group("pix_fmt"),
+            "field_order": _banner_field_order(video.group("qualifier") or ""),
         }
 
     container_m = _BANNER_INPUT_RE.search(stderr)
     demuxer = container_m.group(1) if container_m else "unknown"
     brand_m = _BANNER_BRAND_RE.search(stderr)
     brand = brand_m.group(1) if brand_m else None
+    timecode_m = _BANNER_TIMECODE_RE.search(stderr)
 
     audio_info = None
     if audio_m:
@@ -227,6 +265,7 @@ def parse_ffmpeg_banner(stderr: str, path: str) -> MediaInfo:
         bitrate=int(bitrate_text) * 1000 if bitrate_text.isdigit() else None,
         audio=audio_info,
         audio_track_count=len(re.findall(r"Stream #\d+:\d+.*?: Audio:", stderr)),
+        timecode=timecode_m.group(1) if timecode_m else None,
         **video_fields,
     )
 

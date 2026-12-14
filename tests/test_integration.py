@@ -374,7 +374,8 @@ class TestGenerateContainerCodecMatrix:
             with pytest.raises(InvalidSpecError, match="can't hold"):
                 generate(out, duration="0.5", res="160x120", codec=codec, audio="none")
             return
-        generate(out, duration="0.5", res="160x120", codec=codec, audio="none")
+        size = "1280x720" if codec == "xdcam" else "160x120"
+        generate(out, duration="0.5", res=size, codec=codec, audio="none")
         assert probe(out).video_codec == CODEC_PROBE_NAMES[codec]
 
 
@@ -405,7 +406,7 @@ class TestAudioOnlyLayoutCaps:
     """Audio-only outputs honour their codec's channel ceiling."""
 
     @pytest.mark.parametrize("layout", LAYOUTS)
-    @pytest.mark.parametrize("ext", ["wav", "mp3", "m4a", "flac"])
+    @pytest.mark.parametrize("ext", ["wav", "mp3", "m4a", "flac", "aac", "ogg", "opus"])
     def test_audio_only_layout(self, tmp_path: Path, ext: str, layout: str) -> None:
         from vidfix.core.capabilities import max_channels
         from vidfix.exceptions import InvalidSpecError
@@ -983,7 +984,7 @@ class TestWizardEndToEnd:
     def test_generate_flow_writes_the_file(self, tmp_path: Path) -> None:
         result = self._wizard(
             ["generate", "video", "wiz.mkv", "smpte", "none", "25", "1", "160x120",
-             "", "silence", "mono", "", "n", "run"],
+             "", "silence", "mono", "", "n", "n", "run"],
             tmp_path,
         )  # fmt: skip
         assert result.exit_code == 0, result.output
@@ -995,12 +996,23 @@ class TestWizardEndToEnd:
     def test_bad_answer_reprompts_then_succeeds(self, tmp_path: Path) -> None:
         result = self._wizard(
             ["generate", "video", "retry.mp4", "smpte", "none", "quick", "25", "1", "160x120",
-             "", "none", "", "n", "run"],
+             "", "none", "", "n", "n", "run"],
             tmp_path,
         )  # fmt: skip
         assert result.exit_code == 0, result.output
         assert "Cannot parse" in result.output
         assert probe(tmp_path / "retry.mp4").fps == "25"
+
+    def test_broadcast_extras_write_xdcam_1080i(self, tmp_path: Path) -> None:
+        result = self._wizard(
+            ["generate", "video", "wiz.mxf", "smpte", "none", "25", "1", "1080p",
+             "xdcam", "tone", "stereo", "", "y", "y", "10:00:00:00", "n", "run"],
+            tmp_path,
+        )  # fmt: skip
+        assert result.exit_code == 0, result.output
+        assert "interlaced" in result.output and "start timecode" in result.output
+        info = probe(tmp_path / "wiz.mxf")
+        assert (info.pix_fmt, info.field_order, info.timecode) == ("yuv422p", "tff", "10:00:00:00")
 
     def test_numbers_work_as_answers(self, tmp_path: Path) -> None:
         result = self._wizard(
@@ -1017,3 +1029,230 @@ class TestWizardEndToEnd:
         assert result.exit_code == 0, result.output
         assert "nothing was written" in result.output
         assert not (tmp_path / "no.wav").exists()
+
+
+TIMECODE_BOXES = ["mp4", "mov", "mxf", "mkv", "webm", "avi", "flv", "wmv", "ogv"]
+
+
+def _banner_probe(path: Path) -> str | None:
+    """Start timecode as the ffmpeg-banner fallback reads it (no ffprobe)."""
+    from vidfix.core.ffmpeg import FFmpegRunner
+
+    return probe(path, runner=FFmpegRunner(ffprobe_path="")).timecode
+
+
+class TestBroadcastAudioAndTimecode:
+    @pytest.mark.parametrize("ext", ["mp4", "mov", "mkv", "webm", "wav", "mp3"])
+    def test_generated_tone_is_48k(self, tmp_path: Path, ext: str) -> None:
+        from vidfix import verify
+
+        out = tmp_path / f"tone.{ext}"
+        generate(out, fps="25", duration="1", res="160x120")
+        assert verify(out, sample_rate=48000, channels=1, audio_tracks=1).passed
+        assert _decodes(out)
+
+    def test_converted_silence_is_48k(self, tiny_clip: Path, tmp_path: Path) -> None:
+        from vidfix import convert
+
+        out = tmp_path / "quiet.mov"
+        convert(tiny_clip, out, audio="silence")
+        assert probe(out).audio is not None
+        assert probe(out).audio.sample_rate == 48000  # type: ignore[union-attr]
+
+    @pytest.mark.parametrize("ext", TIMECODE_BOXES)
+    def test_generate_stores_start_tc(self, tmp_path: Path, ext: str) -> None:
+        from vidfix import verify
+
+        out = tmp_path / f"tc.{ext}"
+        generate(out, fps="29.97", duration="1", res="160x120", start_tc="01:00:00;00")
+        assert verify(out, start_tc="01:00:00;00").passed
+        assert _banner_probe(out) == "01:00:00;00"
+        assert _decodes(out)
+
+    def test_non_drop_start_tc_in_mxf(self, tmp_path: Path) -> None:
+        from vidfix import verify
+
+        out = tmp_path / "pal.mxf"
+        generate(out, fps="25", duration="1", res="1280x720", start_tc="10:00:00:00")
+        result = verify(out, start_tc="10:00:00:00", sample_rate=48000, pix_fmt="yuv420p")
+        assert result.passed
+        assert _decodes(out)
+
+    def test_convert_keeps_start_tc_on_copy_and_reencode(
+        self, tiny_clip: Path, tmp_path: Path
+    ) -> None:
+        from vidfix import convert
+
+        copied = tmp_path / "copy.mp4"
+        assert convert(tiny_clip, copied, duration="0.5", start_tc="02:00:00:00").stream_copy
+        assert probe(copied).timecode == "02:00:00:00"
+        encoded = tmp_path / "enc.mov"
+        convert(tiny_clip, encoded, fps="25", start_tc="03:00:00:24")
+        assert probe(encoded).timecode == "03:00:00:24"
+        assert _decodes(encoded)
+
+    def test_plain_file_has_no_start_tc(self, tiny_clip: Path) -> None:
+        from vidfix import verify
+
+        assert probe(tiny_clip).timecode is None
+        assert not verify(tiny_clip, start_tc="00:00:00:00").passed
+
+    def test_burn_in_starts_from_start_tc(self, tmp_path: Path) -> None:
+        from vidfix.core.generate import drawtext_available
+
+        if not drawtext_available():
+            pytest.skip("no FFmpeg with drawtext on this machine")
+        out = tmp_path / "burn.mov"
+        generate(
+            out, fps="29.97", duration="1", res="320x240", timecode=True, start_tc="01:00:00;00"
+        )
+        assert probe(out).timecode == "01:00:00;00"
+        assert _decodes(out)
+
+    def test_cli_round_trip(self, tmp_path: Path) -> None:
+        from typer.testing import CliRunner
+
+        from vidfix import cli
+
+        out = tmp_path / "cli.mxf"
+        cli_runner = CliRunner()
+        made = cli_runner.invoke(
+            cli.app,
+            [
+                *("generate", "-o", str(out), "--fps", "25", "--duration", "1", "--res", "720p"),
+                *("--start-tc", "10:00:00:00"),
+            ],
+        )
+        assert made.exit_code == 0, made.output
+        checked = cli_runner.invoke(
+            cli.app,
+            [
+                *("verify", str(out), "--start-tc", "10:00:00:00", "--sample-rate", "48000"),
+                *("--channels", "1", "--audio-tracks", "1"),
+            ],
+        )
+        assert checked.exit_code == 0, checked.output
+        shown = cli_runner.invoke(cli.app, ["info", str(out)])
+        assert "10:00:00:00" in shown.output
+
+
+INTERLACED_PAIRS = [
+    ("h264", "mp4"),
+    ("h264", "mov"),
+    ("h264", "avi"),
+    ("mpeg2", "mxf"),
+    ("mpeg2", "mpg"),
+    ("xdcam", "mxf"),
+]
+
+
+class TestBroadcastInterlacedAndXdcam:
+    @pytest.mark.parametrize(("codec", "ext"), INTERLACED_PAIRS)
+    def test_interlaced_reads_back_top_field_first(
+        self, tmp_path: Path, codec: str, ext: str
+    ) -> None:
+        from vidfix import verify
+
+        out = tmp_path / f"i.{ext}"
+        generate(out, fps="25", duration="0.5", res="1080p", codec=codec, interlaced=True)
+        assert verify(out, field_order="tff").passed
+        assert _decodes(out)
+
+    def test_interlaced_ts_writes(self, tmp_path: Path) -> None:
+        out = tmp_path / "i.ts"
+        generate(out, fps="25", duration="0.5", res="320x240", interlaced=True)
+        assert out.stat().st_size > 0
+
+    def test_progressive_by_default(self, tiny_clip: Path) -> None:
+        from vidfix import verify
+
+        assert verify(tiny_clip, field_order="progressive").passed
+
+    def test_xdcam_1080i5994_profile(self, tmp_path: Path) -> None:
+        from vidfix import verify
+
+        out = tmp_path / "xdcam.mxf"
+        generate(
+            out,
+            fps="29.97",
+            duration="1",
+            res="1080p",
+            codec="xdcam",
+            interlaced=True,
+            layout="stereo",
+            start_tc="01:00:00;00",
+        )
+        result = verify(
+            out,
+            codec="xdcam",
+            res="1920x1080",
+            pix_fmt="yuv422p",
+            field_order="tff",
+            sample_rate=48000,
+            channels=2,
+            start_tc="01:00:00;00",
+        )
+        assert result.passed, result.checks
+        info = probe(out)
+        assert info.audio is not None and info.audio.codec == "pcm_s24le"
+        assert info.bitrate is not None and info.bitrate > 40_000_000
+        assert _decodes(out)
+
+    def test_xdcam_reads_without_ffprobe(self, tmp_path: Path) -> None:
+        from vidfix.core.ffmpeg import FFmpegRunner
+
+        out = tmp_path / "x.mxf"
+        generate(out, fps="25", duration="0.5", res="1080p", codec="xdcam", interlaced=True)
+        info = probe(out, runner=FFmpegRunner(ffprobe_path=""))
+        assert (info.video_codec, info.pix_fmt, info.field_order) == (
+            "mpeg2video",
+            "yuv422p",
+            "tff",
+        )
+
+    def test_convert_to_xdcam_1080i(self, tmp_path: Path) -> None:
+        from vidfix import convert, verify
+
+        source = tmp_path / "src.mp4"
+        generate(source, fps="25", duration="1", res="640x360", pattern="testsrc")
+        out = tmp_path / "out.mxf"
+        plan = convert(
+            source, out, res="1080p", codec="xdcam", interlaced=True, start_tc="10:00:00:00"
+        )
+        assert not plan.stream_copy
+        assert verify(
+            out, res="1080p", pix_fmt="yuv422p", field_order="tff", start_tc="10:00:00:00"
+        ).passed
+        assert _decodes(out)
+
+    def test_presets_end_to_end(self, tmp_path: Path) -> None:
+        from typer.testing import CliRunner
+
+        from vidfix import cli
+
+        out = tmp_path / "p.mxf"
+        cli_runner = CliRunner()
+        made = cli_runner.invoke(
+            cli.app, ["generate", "-o", str(out), "--preset", "xdcam-1080i50", "--duration", "1"]
+        )
+        assert made.exit_code == 0, made.output
+        checked = cli_runner.invoke(
+            cli.app,
+            ["verify", str(out), "--codec", "xdcam", "--field-order", "tff", "--fps", "25"],
+        )
+        assert checked.exit_code == 0, checked.output
+        shown = cli_runner.invoke(cli.app, ["info", str(out)])
+        assert "interlaced (top field first)" in shown.output
+
+    def test_swapped_field_order_file_still_probes(self, tmp_path: Path) -> None:
+        """Files that report 'top coded first (swapped)' keep their video stream."""
+        from vidfix.core.ffmpeg import FFmpegRunner
+
+        out = tmp_path / "swapped.mkv"
+        runner = FFmpegRunner()
+        runner.run(
+            ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=0.5",
+             "-vf", "setfield=tff", "-c:v", "libx264", "-flags", "+ildct+ilme", str(out)]
+        )  # fmt: skip
+        info = probe(out, runner=FFmpegRunner(ffprobe_path=""))
+        assert (info.video_codec, info.resolution, info.field_order) == ("h264", "320x240", "tff")

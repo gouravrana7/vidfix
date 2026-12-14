@@ -19,9 +19,17 @@ from vidfix.core.ffmpeg import (
     ProgressCallback,
     audio_codec_args,
     default_codec_for,
+    interlaced_args,
     video_codec_args,
+    xdcam_gop,
 )
-from vidfix.core.generate import AUDIO_LAYOUTS, PAN_LAYOUTS, validate_layout
+from vidfix.core.generate import (
+    AUDIO_LAYOUTS,
+    PAN_LAYOUTS,
+    SAMPLE_RATE,
+    check_start_tc,
+    validate_layout,
+)
 from vidfix.core.probe import MediaInfo, probe
 from vidfix.exceptions import InvalidSpecError
 
@@ -56,11 +64,15 @@ def build_convert_plan(
     layout: str | None = None,
     precise: bool = False,
     overlay_vf: list[str] | None = None,
+    start_tc: str | None = None,
+    interlaced: bool = False,
 ) -> ConvertPlan:
     """Pure planner: decide stream-copy vs re-encode and build the argument list.
 
     ``overlay_vf`` holds already-built drawtext filters (caption, timecode) to
-    draw over the video; supplying any forces a re-encode.
+    draw over the video; supplying any forces a re-encode. ``start_tc`` is
+    written as the file's start timecode, checked against the output frame rate.
+    ``interlaced`` re-encodes as top-field-first interlaced video.
     """
     overlay_vf = overlay_vf or []
     if extend_mode not in EXTEND_MODES:
@@ -70,10 +82,19 @@ def build_convert_plan(
     codec = codec or default_codec_for(output)
     video_codec_args(codec, output)
     validate_layout(layout, output)
-    if fps is not None:
-        from vidfix.core.capabilities import validate_fps
+    from vidfix.core.capabilities import validate_fps, validate_interlaced, validate_xdcam_res
 
+    if fps is not None:
         validate_fps(fps, output)
+    size = res or Resolution(source.width, source.height)
+    if codec == "xdcam":
+        validate_xdcam_res(size)
+    if interlaced:
+        validate_interlaced(codec, output, size)
+    tc_args = []
+    if start_tc is not None:
+        check_start_tc(start_tc, fps or source.fps_fraction, output)
+        tc_args = ["-timecode", start_tc]
     if layout and no_audio:
         raise InvalidSpecError("--audio-layout conflicts with --no-audio.")
     if layout and source.audio is None and not audio_tone:
@@ -90,6 +111,7 @@ def build_convert_plan(
         and not audio_silence
         and layout is None
         and not overlay_vf
+        and not interlaced
         and duration is not None
         and duration < source.duration
     )
@@ -103,7 +125,7 @@ def build_convert_plan(
         args = ["-i", input_path, "-t", f"{duration}", "-c", "copy"]
         if no_audio:
             args.append("-an")
-        args.append(output)
+        args += [*tc_args, output]
         return ConvertPlan(
             args=args,
             stream_copy=True,
@@ -125,11 +147,20 @@ def build_convert_plan(
             "-f",
             "lavfi",
             "-i",
-            f"sine=frequency=440:sample_rate=44100:duration={tone_duration}",
+            f"sine=frequency=440:sample_rate={SAMPLE_RATE}:duration={tone_duration}",
         ]
         args += ["-map", "0:v", "-map", "1:a"]
     elif audio_silence:
-        args += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-map", "0:v", "-map", "1:a"]
+        args += [
+            "-f",
+            "lavfi",
+            "-i",
+            f"anullsrc=r={SAMPLE_RATE}:cl=mono",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+        ]
 
     vf: list[str] = []
     if res is not None:
@@ -151,10 +182,15 @@ def build_convert_plan(
     if duration is not None and duration > source.duration and extend_mode == "freeze":
         vf.append(f"tpad=stop_mode=clone:stop_duration={duration - source.duration}")
     vf += overlay_vf
+    if interlaced:
+        vf.append("setfield=tff")
     if vf:
         args += ["-vf", ",".join(vf)]
 
-    args += video_codec_args(codec)
+    codec_args = video_codec_args(codec)
+    if codec == "xdcam":
+        codec_args = xdcam_gop(codec_args, fps or source.fps_fraction)
+    args += interlaced_args(codec_args) if interlaced else codec_args
 
     if no_audio:
         args.append("-an")
@@ -174,7 +210,7 @@ def build_convert_plan(
         args += ["-t", f"{duration}"]
     elif audio_silence:
         args.append("-shortest")
-    args.append(output)
+    args += [*tc_args, output]
     return ConvertPlan(args=args, stream_copy=False)
 
 
@@ -201,6 +237,8 @@ def convert(
     end: float | None = None,
     timecode: bool = False,
     drop_frame: bool | None = None,
+    start_tc: str | None = None,
+    interlaced: bool = False,
     runner: FFmpegRunner | None = None,
     on_progress: ProgressCallback | None = None,
 ) -> ConvertPlan:
@@ -235,9 +273,11 @@ def convert(
     textfile = write_caption_file(text) if text else None
     try:
         overlay_vf: list[str] = []
+        rate = parsed_fps if parsed_fps is not None else source.fps_fraction
+        if start_tc is not None:
+            drop_frame = check_start_tc(start_tc, rate, str(output), drop_frame)
         if timecode:
-            rate = parsed_fps if parsed_fps is not None else Fraction(source.fps)
-            overlay_vf.append(timecode_filter(rate, find_font(), drop_frame))
+            overlay_vf.append(timecode_filter(rate, find_font(), drop_frame, start_tc))
         if textfile is not None:
             overlay_vf.append(
                 caption_filter(
@@ -267,6 +307,8 @@ def convert(
             layout=layout,
             precise=precise,
             overlay_vf=overlay_vf,
+            start_tc=start_tc,
+            interlaced=interlaced,
         )
         if text:
             validate_color(color, runner)

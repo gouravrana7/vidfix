@@ -51,6 +51,73 @@ class TestStreamCopyFastPath:
         assert "libopus" in p.args
 
 
+class TestStartTimecode:
+    def test_reencode_writes_start_tc(self) -> None:
+        p = build_convert_plan(
+            "in.mp4", "out.mov", source(), fps=Fraction(25), start_tc="10:00:00:00"
+        )
+        assert p.args[p.args.index("-timecode") + 1] == "10:00:00:00"
+        assert p.args[-1] == "out.mov"
+
+    def test_stream_copy_keeps_start_tc(self) -> None:
+        p = build_convert_plan("in.mp4", "out.mp4", source(), duration=5.0, start_tc="01:00:00:00")
+        assert p.stream_copy
+        assert p.args[p.args.index("-timecode") + 1] == "01:00:00:00"
+
+    def test_checked_against_source_fps(self) -> None:
+        with pytest.raises(InvalidSpecError, match="frame"):
+            build_convert_plan("in.mp4", "out.mp4", source(), start_tc="01:00:00:30")
+
+    def test_container_without_timecode_rejected(self) -> None:
+        with pytest.raises(InvalidSpecError, match="start timecode"):
+            build_convert_plan("in.mp4", "out.ts", source(), start_tc="01:00:00:00")
+
+
+class TestBroadcastConvert:
+    def test_interlaced_reencodes(self) -> None:
+        p = build_convert_plan(
+            "in.mp4", "out.mp4", source(), duration=5.0, interlaced=True, fps=Fraction(25)
+        )
+        assert not p.stream_copy
+        assert p.args[p.args.index("-vf") + 1].endswith(",setfield=tff")
+        assert p.args[p.args.index("-flags") + 1] == "+ildct+ilme"
+
+    def test_interlaced_blocks_trim_copy(self) -> None:
+        p = build_convert_plan("in.mp4", "out.mp4", source(), duration=5.0, interlaced=True)
+        assert not p.stream_copy
+        assert p.args[p.args.index("-vf") + 1] == "setfield=tff"
+
+    def test_interlaced_refused_in_mkv(self) -> None:
+        with pytest.raises(InvalidSpecError, match="Interlaced"):
+            build_convert_plan("in.mp4", "out.mkv", source(), interlaced=True)
+
+    def test_xdcam_gop_from_source_rate(self) -> None:
+        p = build_convert_plan("in.mp4", "out.mxf", source(), codec="xdcam")
+        assert p.args[p.args.index("-g") + 1] == "15"
+        p = build_convert_plan("in.mp4", "out.mxf", source(), codec="xdcam", fps=Fraction(25))
+        assert p.args[p.args.index("-g") + 1] == "12"
+
+    def test_720_interlaced_refused(self) -> None:
+        with pytest.raises(InvalidSpecError, match="720"):
+            build_convert_plan(
+                "in.mp4", "out.mp4", source(), res=Resolution(1280, 720), interlaced=True
+            )
+
+    def test_xdcam_uses_source_size(self) -> None:
+        p = build_convert_plan("in.mp4", "out.mxf", source(), codec="xdcam", fps=Fraction(25))
+        assert "yuv422p" in p.args
+
+    def test_xdcam_checks_target_size(self) -> None:
+        with pytest.raises(InvalidSpecError, match="1920x1080 or 1280x720"):
+            build_convert_plan(
+                "in.mp4", "out.mxf", source(), codec="xdcam", res=Resolution(640, 360)
+            )
+        p = build_convert_plan(
+            "in.mp4", "out.mxf", source(), codec="xdcam", res=Resolution(1280, 720)
+        )
+        assert "mpeg2video" in p.args
+
+
 class TestFilters:
     def test_fps_filter_exact_rational(self) -> None:
         p = build_convert_plan("in.mp4", "out.mp4", source(), fps=Fraction(30000, 1001))
@@ -125,12 +192,12 @@ class TestAudio:
 
     def test_audio_tone_maps_sine(self) -> None:
         p = build_convert_plan("in.mp4", "out.mp4", source(), audio_tone=True)
-        assert any("sine=frequency=440" in a for a in p.args)
+        assert any("sine=frequency=440:sample_rate=48000" in a for a in p.args)
         assert "0:v" in p.args and "1:a" in p.args
 
     def test_audio_silence_maps_anullsrc_and_shortest(self) -> None:
         p = build_convert_plan("in.mp4", "out.mp4", source(), audio_silence=True)
-        assert any(a == "anullsrc=r=44100:cl=mono" for a in p.args)
+        assert any(a == "anullsrc=r=48000:cl=mono" for a in p.args)
         assert "0:v" in p.args and "1:a" in p.args
         assert "-shortest" in p.args
         assert not p.stream_copy

@@ -21,7 +21,9 @@ from vidfix.core.ffmpeg import (
     ProgressCallback,
     audio_codec_args,
     default_codec_for,
+    interlaced_args,
     video_codec_args,
+    xdcam_gop,
 )
 from vidfix.core.formats import AUDIO_EXTS, IMAGE_EXTS
 from vidfix.exceptions import ConversionError, FFmpegNotFoundError, InvalidSpecError
@@ -40,6 +42,8 @@ AUDIO_LAYOUTS: dict[str, int] = {"mono": 1, "stereo": 2, "5.1": 6, "7.1": 8}
 PAN_LAYOUTS: dict[str, str] = {"left": "pan=stereo|FL=c0", "right": "pan=stereo|FR=c0"}
 
 AUDIO_EXTENSIONS = AUDIO_EXTS
+
+SAMPLE_RATE = 48000
 
 
 def validate_layout(layout: str | None, output: str | None = None) -> None:
@@ -134,14 +138,77 @@ def escape_filter_path(path: str) -> str:
 DROP_FRAME_TC_RATES = frozenset({Fraction(30000, 1001), Fraction(60000, 1001)})
 
 
-def timecode_filter(fps: Fraction, font: str | None, drop_frame: bool | None = None) -> str:
+_START_TC_RE = re.compile(r"^(\d{2}):(\d{2}):(\d{2})([:;])(\d{2})$")
+
+TIMECODE_EXTS = (".mp4", ".mov", ".mxf", ".mkv", ".webm", ".avi", ".flv", ".wmv", ".ogv")
+
+
+def check_start_tc(
+    start_tc: str, fps: Fraction, output: str, drop_frame: bool | None = None
+) -> bool:
+    """Validate a start timecode for ``fps`` and ``output``; return whether it is drop-frame.
+
+    ``HH:MM:SS:FF`` is non-drop, ``HH:MM:SS;FF`` drop-frame (29.97/59.94 only).
+    Only containers that keep a start timecode are accepted.
+    """
+    suffix = Path(output).suffix.lower()
+    if suffix not in TIMECODE_EXTS:
+        allowed = ", ".join(ext.lstrip(".") for ext in TIMECODE_EXTS)
+        raise InvalidSpecError(
+            f"{suffix or output} files can't store a start timecode; use one of: {allowed}."
+        )
+    match = _START_TC_RE.match(start_tc)
+    if match is None:
+        raise InvalidSpecError(
+            f"Invalid start timecode {start_tc!r}; expected HH:MM:SS:FF, "
+            "or HH:MM:SS;FF for drop-frame (e.g. 01:00:00;00)."
+        )
+    hours, minutes, seconds, frames = (int(match.group(i)) for i in (1, 2, 3, 5))
+    drop = match.group(4) == ";"
+    nominal = round(fps)
+    for value, limit, name in (
+        (hours, 24, "hours"),
+        (minutes, 60, "minutes"),
+        (seconds, 60, "seconds"),
+    ):
+        if value >= limit:
+            raise InvalidSpecError(f"Start timecode {start_tc!r}: {name} must be below {limit}.")
+    if frames >= nominal:
+        raise InvalidSpecError(
+            f"Start timecode {start_tc!r}: frame must be below {nominal} "
+            f"at {fps_to_ffmpeg(fps)} fps."
+        )
+    if drop and fps not in DROP_FRAME_TC_RATES:
+        raise InvalidSpecError(
+            f"Drop-frame timecode (';') is only defined for 29.97/59.94 fps, "
+            f"not {fps_to_ffmpeg(fps)}; use ':' before the frames."
+        )
+    if drop_frame is not None and drop_frame != drop:
+        kind = "drop-frame (';FF')" if drop else "non-drop (':FF')"
+        raise InvalidSpecError(
+            f"Start timecode {start_tc!r} is {kind}, but "
+            f"{'drop-frame' if drop_frame else 'non-drop'} timecode was asked for."
+        )
+    skipped = nominal // 15
+    if drop and seconds == 0 and minutes % 10 and frames < skipped:
+        raise InvalidSpecError(
+            f"Start timecode {start_tc!r} does not exist: drop-frame skips frames "
+            f"00-{skipped - 1:02d} at the start of each minute not divisible by 10."
+        )
+    return drop
+
+
+def timecode_filter(
+    fps: Fraction, font: str | None, drop_frame: bool | None = None, start: str | None = None
+) -> str:
     """drawtext filter burning in a running broadcast timecode.
 
     Drop-frame timecode renders semicolon notation (HH:MM:SS;FF), non-drop
     colon notation (HH:MM:SS:FF). When ``drop_frame`` is None, NTSC 29.97 and
-    59.94 default to drop-frame per broadcast convention. No ``text`` option:
-    drawtext skips %{...} expansion when ``timecode`` is set, so a frame
-    counter would print literally (the timecode's FF field counts frames).
+    59.94 default to drop-frame per broadcast convention. ``start`` is an
+    already-checked start timecode; the count begins at 00:00:00:00 without it.
+    No ``text`` option: drawtext skips %{...} expansion when ``timecode`` is
+    set, so a frame counter would print literally (the FF field counts frames).
     """
     if drop_frame is None:
         drop_frame = fps in DROP_FRAME_TC_RATES
@@ -149,11 +216,12 @@ def timecode_filter(fps: Fraction, font: str | None, drop_frame: bool | None = N
         raise InvalidSpecError(
             f"Drop-frame timecode is only defined for 29.97/59.94 fps, not {fps_to_ffmpeg(fps)}."
         )
+    hours, minutes, seconds, frames = re.split("[:;]", start or "00:00:00:00")
     separator = "\\;" if drop_frame else "\\:"
     fontfile = f"fontfile='{escape_filter_path(font)}':" if font else ""
     return (
         f"drawtext={fontfile}"
-        f"timecode='00\\:00\\:00{separator}00':rate={fps_to_ffmpeg(fps)}:"
+        f"timecode='{hours}\\:{minutes}\\:{seconds}{separator}{frames}':rate={fps_to_ffmpeg(fps)}:"
         "fontsize=h/8:fontcolor=white:box=1:boxcolor=black@0.6:x=10:y=h-th-10"
     )
 
@@ -171,8 +239,13 @@ def build_generate_args(
     drop_frame: bool | None = None,
     font: str | None = None,
     caption_vf: str | None = None,
+    start_tc: str | None = None,
+    interlaced: bool = False,
 ) -> list[str]:
-    """Pure builder for the FFmpeg argument list (after base flags)."""
+    """Pure builder for the FFmpeg argument list (after base flags).
+
+    ``interlaced`` writes top-field-first interlaced video (e.g. 1080i).
+    """
     if audio not in AUDIO_MODES:
         raise InvalidSpecError(f"Unknown audio mode {audio!r}; expected one of: {AUDIO_MODES}.")
     validate_layout(layout, output)
@@ -186,25 +259,40 @@ def build_generate_args(
     image = suffix in IMAGE_EXTS
     if image and timecode:
         raise InvalidSpecError("Timecode needs a moving video; a picture has only one frame.")
+    if interlaced and (audio_only or image):
+        raise InvalidSpecError("Interlaced output needs a moving video, not audio or a picture.")
     if image:
         audio = "none"
     if not audio_only and not image:
-        from vidfix.core.capabilities import validate_fps
+        from vidfix.core.capabilities import validate_fps, validate_interlaced, validate_xdcam_res
 
         validate_fps(fps, output)
+        if codec == "xdcam":
+            validate_xdcam_res(res)
+        if interlaced:
+            validate_interlaced(codec, output, res)
+    if start_tc is not None:
+        drop_frame = check_start_tc(start_tc, fps, output, drop_frame)
 
     args = [] if audio_only else ["-f", "lavfi", "-i", video_source(pattern, fps, duration, res)]
     if audio == "tone":
-        args += ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=44100:duration={duration}"]
+        args += [
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate={SAMPLE_RATE}:duration={duration}",
+        ]
     elif audio == "silence":
-        args += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono"]
+        args += ["-f", "lavfi", "-i", f"anullsrc=r={SAMPLE_RATE}:cl=mono"]
 
     if not audio_only:
         vf = []
         if timecode:
-            vf.append(timecode_filter(fps, font, drop_frame))
+            vf.append(timecode_filter(fps, font, drop_frame, start_tc))
         if caption_vf:
             vf.append(caption_vf)
+        if interlaced:
+            vf.append("setfield=tff")
         if vf:
             args += ["-vf", ",".join(vf)]
         if image:
@@ -212,7 +300,10 @@ def build_generate_args(
             if suffix in (".jpg", ".jpeg"):
                 args += ["-q:v", "2"]
         else:
-            args += video_codec_args(codec, output, fast=True)
+            codec_args = video_codec_args(codec, output, fast=True)
+            if codec == "xdcam":
+                codec_args = xdcam_gop(codec_args, fps)
+            args += interlaced_args(codec_args) if interlaced else codec_args
 
     if audio == "none":
         args += ["-an"]
@@ -223,6 +314,8 @@ def build_generate_args(
             args += ["-ac", str(AUDIO_LAYOUTS[layout])]
         elif layout in PAN_LAYOUTS:
             args += ["-af", PAN_LAYOUTS[layout]]
+    if start_tc is not None:
+        args += ["-timecode", start_tc]
     args += [output] if image else ["-t", f"{duration}", output]
     return args
 
@@ -244,6 +337,8 @@ def generate(
     color: str = "white",
     start: float | None = None,
     end: float | None = None,
+    start_tc: str | None = None,
+    interlaced: bool = False,
     runner: FFmpegRunner | None = None,
     on_progress: ProgressCallback | None = None,
 ) -> Path:
@@ -285,6 +380,8 @@ def generate(
             drop_frame=drop_frame,
             font=find_font() if timecode else None,
             caption_vf=caption_vf,
+            start_tc=start_tc,
+            interlaced=interlaced,
         )
         if text:
             validate_color(color, runner)

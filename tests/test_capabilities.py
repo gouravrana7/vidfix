@@ -15,7 +15,10 @@ from vidfix.core.capabilities import (
     validate_channels,
     validate_codec,
     validate_fps,
+    validate_interlaced,
+    validate_xdcam_res,
 )
+from vidfix.core.duration import Resolution
 from vidfix.exceptions import InvalidSpecError
 
 
@@ -84,6 +87,7 @@ class TestValidateChannels:
     def test_caps(self) -> None:
         assert max_channels("out.mp3") == 2
         assert max_channels("out.mpg") == 6
+        assert max_channels("out.aac") == 6
         assert max_channels("out.mp4") is None
 
 
@@ -111,3 +115,59 @@ def test_program_stream_is_mpeg2_only(codec: str, box: str) -> None:
 
     with pytest.raises(InvalidSpecError, match="use one of: mpeg2"):
         validate_codec(codec, box)
+
+
+class TestXdcam:
+    def test_mxf_only(self) -> None:
+        validate_codec("xdcam", "out.mxf")
+        with pytest.raises(InvalidSpecError, match="can't hold xdcam"):
+            validate_codec("xdcam", "out.mov")
+
+    @pytest.mark.parametrize("res", [Resolution(1920, 1080), Resolution(1280, 720)])
+    def test_hd_sizes_pass(self, res: Resolution) -> None:
+        validate_xdcam_res(res)
+
+    @pytest.mark.parametrize("res", [Resolution(3840, 2160), Resolution(160, 120)])
+    def test_other_sizes_rejected(self, res: Resolution) -> None:
+        with pytest.raises(InvalidSpecError, match="1920x1080 or 1280x720"):
+            validate_xdcam_res(res)
+
+
+class TestInterlaced:
+    @pytest.mark.parametrize(
+        ("codec", "output"),
+        [
+            ("h264", "out.mp4"),
+            ("h264", "out.mov"),
+            ("h264", "out.ts"),
+            ("h264", "out.avi"),
+            ("mpeg2", "out.mxf"),
+            ("mpeg2", "out.mpg"),
+            ("mpeg2", "out.mpeg"),
+            ("mpeg2", "out.ts"),
+            ("xdcam", "out.mxf"),
+        ],
+    )
+    def test_supported(self, codec: str, output: str) -> None:
+        validate_interlaced(codec, output)
+
+    @pytest.mark.parametrize(
+        ("codec", "output"),
+        [
+            ("h264", "out.mkv"),
+            ("mpeg2", "out.mov"),
+            ("prores", "out.mov"),
+            ("h265", "out.mp4"),
+            ("vp9", "out.webm"),
+        ],
+    )
+    def test_unsupported_names_what_works(self, codec: str, output: str) -> None:
+        with pytest.raises(InvalidSpecError, match="h264 in mp4"):
+            validate_interlaced(codec, output)
+
+    @pytest.mark.parametrize("codec", ["h264", "xdcam"])
+    def test_720_is_progressive_only(self, codec: str) -> None:
+        output = "out.mxf" if codec == "xdcam" else "out.mp4"
+        with pytest.raises(InvalidSpecError, match="720"):
+            validate_interlaced(codec, output, Resolution(1280, 720))
+        validate_interlaced(codec, output, Resolution(1920, 1080))

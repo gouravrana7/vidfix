@@ -71,6 +71,21 @@ def _fail(error: Exception) -> NoReturn:
 
 
 OpenFlag = Annotated[bool, typer.Option("--open", help="Open the result when done.")]
+InterlacedFlag = Annotated[
+    bool,
+    typer.Option(
+        "--interlaced",
+        help="Interlaced video, top field first (e.g. 1080i: --res 1080p --fps 25 --interlaced).",
+    ),
+]
+StartTcOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--start-tc",
+        help="Start timecode stored in the file, e.g. 01:00:00:00 (';00' = drop-frame). "
+        "--timecode burn-in starts from it too.",
+    ),
+]
 
 
 def _wrote(path: Path, note: str = "", open_file: bool = False) -> None:
@@ -85,6 +100,12 @@ _PIX_FMT_NAMES = {
     "yuv420p10le": "10-bit",
     "yuv422p": "high color",
     "yuv444p": "full color",
+}
+
+_SCAN_NAMES = {
+    "progressive": "progressive (whole frames)",
+    "tff": "interlaced (top field first)",
+    "bff": "interlaced (bottom field first)",
 }
 
 _SAMPLE_RATE_NAMES = {
@@ -160,6 +181,8 @@ class _ProgressBar:
         "Examples:\n\n"
         "  vidfix generate -o bars.mp4 --fps 60 --duration 30s --res 720p\n\n"
         "  vidfix generate -o df.mp4 --fps 29.97 --pattern testsrc --timecode\n\n"
+        "  vidfix generate -o tc.mov --fps 29.97 --start-tc 01:00:00;00 --timecode\n\n"
+        "  vidfix generate -o xdcam.mxf --preset xdcam-1080i50 --start-tc 10:00:00:00\n\n"
         "  vidfix generate -o red.mp4 --pattern solid:red --audio none\n\n"
         "  vidfix generate -o tone.wav --duration 3s --audio-layout left\n\n"
         "  vidfix generate -o card.png --res 1080p --text 'SCENE 1'"
@@ -190,7 +213,8 @@ def generate(
     codec: Annotated[
         str | None,
         typer.Option(
-            help="Video codec: h264, h265, prores, vp9, mpeg2, theora. Default fits the container."
+            help="Video codec: h264, h265, prores, vp9, mpeg2, theora, xdcam (HD422, .mxf). "
+            "Default fits the container."
         ),
     ] = None,
     audio: Annotated[str, typer.Option(help="Audio track: tone (440Hz), silence, none.")] = "tone",
@@ -225,6 +249,8 @@ def generate(
     preset: Annotated[
         str | None, typer.Option(help="Preset name for defaults ('vidfix preset list').")
     ] = None,
+    start_tc: StartTcOpt = None,
+    interlaced: InterlacedFlag = False,
     open_: OpenFlag = False,
 ) -> None:
     """Create a synthetic test video with exact specs — no source file needed."""
@@ -232,7 +258,7 @@ def generate(
         merged = presets_mod.apply_preset(preset, fps=fps, duration=duration, res=res, codec=codec)
         total = parse_duration(merged.get("duration") or "5s")
         drop_frame = {"df": True, "ndf": False}.get(merged.get("timecode") or "")
-        if fps is not None:
+        if fps is not None or start_tc is not None:
             drop_frame = None
         with _ProgressBar(f"generate {output.name}", total) as on_progress:
             generate_mod.generate(
@@ -252,6 +278,8 @@ def generate(
                 color=color,
                 start=start,
                 end=end,
+                start_tc=start_tc,
+                interlaced=interlaced or merged.get("interlaced") == "true",
                 on_progress=on_progress,
             )
     except VidfixError as exc:
@@ -368,7 +396,8 @@ def convert(
     codec: Annotated[
         str | None,
         typer.Option(
-            help="Video codec: h264, h265, prores, vp9, mpeg2, theora. Default fits the container."
+            help="Video codec: h264, h265, prores, vp9, mpeg2, theora, xdcam (HD422, .mxf). "
+            "Default fits the container."
         ),
     ] = None,
     preset: Annotated[
@@ -426,6 +455,8 @@ def convert(
     timecode: Annotated[
         bool, typer.Option("--timecode", help="Burn in a running timecode.")
     ] = False,
+    start_tc: StartTcOpt = None,
+    interlaced: InterlacedFlag = False,
     open_: OpenFlag = False,
 ) -> None:
     """Transform an existing video to exact specs (stream-copies when possible)."""
@@ -459,6 +490,8 @@ def convert(
                 start=start,
                 end=end,
                 timecode=timecode,
+                start_tc=start_tc,
+                interlaced=interlaced or merged.get("interlaced") == "true",
                 on_progress=on_progress,
             )
     except VidfixError as exc:
@@ -507,7 +540,9 @@ def format_cmd(
         "Exit code 0 when all checks pass, 1 otherwise — wire it straight into CI.\n\n"
         "Examples:\n\n"
         "  vidfix verify out.mp4 --fps 60 --duration 30s --res 1280x720\n\n"
-        "  vidfix verify out.mp4 --fps 29.97 --codec h264 --json"
+        "  vidfix verify out.mp4 --fps 29.97 --codec h264 --json\n\n"
+        "  vidfix verify out.mxf --sample-rate 48000 --channels 2 --start-tc 01:00:00:00\n\n"
+        "  vidfix verify out.mxf --codec xdcam --pix-fmt yuv422p --field-order tff"
     )
 )
 def verify(
@@ -522,7 +557,8 @@ def verify(
         str | None, typer.Option(help="Expected resolution: '1280x720', '720p', '4k'.")
     ] = None,
     codec: Annotated[
-        str | None, typer.Option(help="Expected video codec: h264, h265, prores, vp9.")
+        str | None,
+        typer.Option(help="Expected video codec: h264, h265, prores, vp9, mpeg2, xdcam."),
     ] = None,
     fps_tolerance: Annotated[
         float, typer.Option(help="Allowed fps deviation.")
@@ -530,13 +566,41 @@ def verify(
     duration_tolerance: Annotated[
         float, typer.Option(help="Allowed duration deviation in seconds.")
     ] = verify_mod.DEFAULT_DURATION_TOLERANCE,
+    channels: Annotated[
+        int | None, typer.Option(min=1, help="Expected audio channels, e.g. 2 (stereo), 6 (5.1).")
+    ] = None,
+    sample_rate: Annotated[
+        int | None, typer.Option(min=1, help="Expected audio sample rate in Hz, e.g. 48000.")
+    ] = None,
+    audio_tracks: Annotated[
+        int | None, typer.Option(min=0, help="Expected number of audio tracks.")
+    ] = None,
+    pix_fmt: Annotated[
+        str | None, typer.Option(help="Expected color format, e.g. yuv420p, yuv422p.")
+    ] = None,
+    start_tc: Annotated[
+        str | None, typer.Option(help="Expected start timecode, e.g. 01:00:00;00.")
+    ] = None,
+    field_order: Annotated[
+        str | None,
+        typer.Option(help="Expected scan: progressive, tff (top field first), bff."),
+    ] = None,
     json_out: Annotated[
         bool, typer.Option("--json", help="Emit machine-readable JSON instead of a table.")
     ] = False,
 ) -> None:
     """Assert a file matches specs; exit 0 on pass, 1 on fail (designed for CI)."""
-    if fps is None and duration is None and res is None and codec is None:
-        _fail(ValueError("Nothing to verify: pass at least one of --fps/--duration/--res/--codec."))
+    specs = (
+        *(fps, duration, res, codec, channels, sample_rate),
+        *(audio_tracks, pix_fmt, start_tc, field_order),
+    )
+    if all(spec is None for spec in specs):
+        _fail(
+            ValueError(
+                "Nothing to verify: pass at least one of --fps/--duration/--res/--codec/"
+                "--channels/--sample-rate/--audio-tracks/--pix-fmt/--start-tc/--field-order."
+            )
+        )
     try:
         result = verify_mod.verify(
             input,
@@ -546,6 +610,12 @@ def verify(
             codec=codec,
             fps_tolerance=fps_tolerance,
             duration_tolerance=duration_tolerance,
+            channels=channels,
+            sample_rate=sample_rate,
+            audio_tracks=audio_tracks,
+            pix_fmt=pix_fmt,
+            start_tc=start_tc,
+            field_order=field_order,
         )
     except VidfixError as exc:
         _fail(exc)
@@ -597,7 +667,11 @@ def probe(
         table.add_row(
             "color format", f"{pix_name} ({info.pix_fmt})" if pix_name else info.pix_fmt or "-"
         )
+        if info.field_order:
+            table.add_row("scan", _SCAN_NAMES.get(info.field_order, info.field_order))
     table.add_row("bitrate", f"{info.bitrate // 1000} kb/s" if info.bitrate else "-")
+    if info.timecode:
+        table.add_row("start timecode", info.timecode)
     if info.audio:
         if info.audio.sample_rate:
             rate_name = _SAMPLE_RATE_NAMES.get(info.audio.sample_rate)

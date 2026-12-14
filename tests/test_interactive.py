@@ -89,7 +89,7 @@ class TestGenerateFlowPresetHints:
         spy = Spy(monkeypatch)
         Script(
             monkeypatch,
-            ["", "out.mp4", "smpte", "df30", "", "", "", "", "tone", "stereo", "", False],
+            ["", "out.mp4", "smpte", "df30", "", "", "", "", "tone", "stereo", "", False, False],
         )
         interactive.generate_flow()
         choices, hints = spy.menus["fps"]
@@ -102,7 +102,7 @@ class TestGenerateFlowPresetHints:
         spy = Spy(monkeypatch)
         Script(
             monkeypatch,
-            [media_file, "out.mp4", "none", "", "", "", "h264", "keep", "keep", "", False],
+            [media_file, "out.mp4", "none", "", "", "", "h264", "keep", "keep", "", False, False],
         )
         interactive.convert_flow()
         for label in ("Target fps", "Target duration", "Target resolution"):
@@ -128,6 +128,7 @@ class TestConvertFlow:
                 "5.1",
                 "",
                 False,
+                False,
             ],
         )
         argv = interactive.convert_flow()
@@ -139,7 +140,10 @@ class TestConvertFlow:
     def test_preset_skips_codec_prompt(
         self, monkeypatch: pytest.MonkeyPatch, media_file: str
     ) -> None:
-        Script(monkeypatch, [media_file, "out.mp4", "df60", "", "", "", "", "keep", "", "", False])
+        Script(
+            monkeypatch,
+            [media_file, "out.mp4", "df60", "", "", "", "", "keep", "", "", False, False],
+        )
         argv = interactive.convert_flow()
         assert "--codec" not in argv
         assert "--audio" not in argv
@@ -162,6 +166,7 @@ class TestConvertFlow:
                 "",
                 "",
                 False,
+                False,
             ],
         )
         argv = interactive.convert_flow()
@@ -182,6 +187,7 @@ class TestConvertFlow:
                 "keep",
                 "",
                 "",
+                False,
                 False,
             ],
         )
@@ -209,6 +215,7 @@ class TestOtherFlows:
                 "",
                 "",
                 "",
+                False,
                 True,
             ],
         )
@@ -222,7 +229,9 @@ class TestOtherFlows:
     def test_generate_flow_preset_not_overridden_by_defaults(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        Script(monkeypatch, ["", "out.mp4", "smpte", "df30", "", "", "", "", "", "", "", False])
+        Script(
+            monkeypatch, ["", "out.mp4", "smpte", "df30", "", "", "", "", "", "", "", False, False]
+        )
         argv = interactive.generate_flow()
         assert "--preset" in argv
         assert "--fps" not in argv
@@ -368,7 +377,10 @@ class TestContainerConstraints:
         assert "prores" not in mp4 and "h264" in mp4
 
     def test_codec_choices_unrestricted_container(self) -> None:
-        assert interactive._codec_choices("out.mkv") == ["auto", *interactive.KNOWN_CODECS]
+        assert interactive._codec_choices("out.mkv") == [
+            "auto",
+            *(c for c in interactive.KNOWN_CODECS if c != "xdcam"),
+        ]
 
     def test_layout_choices_drops_over_cap(self) -> None:
         assert interactive._layout_choices("out.mp3") == ["mono", "stereo", "left", "right"]
@@ -488,7 +500,9 @@ class TestOutputHintPerFlow:
     def test_generate_video(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        Script(monkeypatch, ["", "bars.mp4", "smpte", "df30", "", "", "", "", "", "", "", False])
+        Script(
+            monkeypatch, ["", "bars.mp4", "smpte", "df30", "", "", "", "", "", "", "", False, False]
+        )
         interactive.generate_flow()
         out = capsys.readouterr().out
         assert "mkv" in out and "mxf" in out
@@ -512,7 +526,10 @@ class TestOutputHintPerFlow:
     def test_convert(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], media_file: str
     ) -> None:
-        Script(monkeypatch, [media_file, "out.mp4", "df60", "", "", "", "", "keep", "", "", False])
+        Script(
+            monkeypatch,
+            [media_file, "out.mp4", "df60", "", "", "", "", "keep", "", "", False, False],
+        )
         interactive.convert_flow()
         assert "mxf" in capsys.readouterr().out
 
@@ -571,7 +588,9 @@ class TestAnswersCheckedAtThePrompt:
         self, monkeypatch: pytest.MonkeyPatch, media_file: str
     ) -> None:
         monkeypatch.setattr(interactive, "_has_audio", lambda source: False)
-        Script(monkeypatch, [media_file, "o.mp4", "none", "", "", "", "auto", "keep", "", False])
+        Script(
+            monkeypatch, [media_file, "o.mp4", "none", "", "", "", "auto", "keep", "", False, False]
+        )
         assert interactive.convert_flow() == ["convert", media_file, "-o", "o.mp4"]
 
     def test_has_audio_unreadable_assumes_yes(self, media_file: str) -> None:
@@ -888,7 +907,7 @@ class TestEveryOptionAsked:
         Script(
             monkeypatch,
             [media_file, "out.mp4", "none", "50", "10s", "720p",
-             "yes", "loop", "yes", "stretch", "auto", "keep", "keep", "", "no"],
+             "yes", "loop", "yes", "stretch", "auto", "keep", "keep", "", "no", "no"],
         )  # fmt: skip
         argv = interactive.convert_flow()
         for flag in ("--smooth", "--precise", "--stretch"):
@@ -901,20 +920,20 @@ class TestEveryOptionAsked:
         spy = Spy(monkeypatch)
         Script(
             monkeypatch,
-            [media_file, "out.mp4", "none", "", "", "", "auto", "keep", "keep", "", ""],
+            [media_file, "out.mp4", "none", "", "", "", "auto", "keep", "keep", "", "", ""],
         )
         interactive.convert_flow()
         assert "Fit to the new size" not in spy.menus
         assert "If the new length is longer than the source" not in spy.menus
 
     def test_generate_asks_codec(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        Script(monkeypatch, ["", "o.mkv", "", "none", "", "", "", "h265", "", "", "", ""])
+        Script(monkeypatch, ["", "o.mkv", "", "none", "", "", "", "h265", "", "", "", "", ""])
         argv = interactive.generate_flow()
         assert argv[argv.index("--codec") + 1] == "h265"
 
     def test_preset_with_codec_skips_codec(self, monkeypatch: pytest.MonkeyPatch) -> None:
         spy = Spy(monkeypatch)
-        Script(monkeypatch, ["", "o.mp4", "", "web-720p", "", "", "", "", "", "", ""])
+        Script(monkeypatch, ["", "o.mp4", "", "web-720p", "", "", "", "", "", "", "", ""])
         argv = interactive.generate_flow()
         assert "Codec" not in spy.menus and "--codec" not in argv
 
@@ -1012,3 +1031,174 @@ def test_summary_uses_plain_names() -> None:
     text = console.export_text()
     for part in ("resolution", "caption", "audio channels", "output"):
         assert part in text
+
+
+def test_summary_broadcast_rows() -> None:
+    from rich.console import Console
+
+    console = Console(record=True, width=80)
+    argv = ["generate", "--interlaced", "--start-tc", "10:00:00:00", "-o", "a.mxf"]
+    console.print(interactive.summary(argv))
+    rows = [line.strip("│ ").split() for line in console.export_text().splitlines()]
+    assert ["interlaced", "yes"] in rows
+    assert ["start", "timecode", "10:00:00:00"] in rows
+    assert not any("input" in row for row in rows)
+
+
+class TestBroadcastExtras:
+    def test_interlaced_and_start_tc(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [True, True, "3"])
+        flags = interactive.ask_broadcast("o.mp4", None, "29.97", {})
+        assert flags == ["--interlaced", "--start-tc", "01:00:00;00"]
+        assert spy.menus["Start timecode in the file"][0] == [
+            "skip",
+            "00:00:00;00",
+            "01:00:00;00",
+            "10:00:00;00",
+        ]
+
+    def test_non_drop_rates_offer_colons(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [True, False, ""])
+        assert interactive.ask_broadcast("o.mov", "h264", "25", {}) == []
+        assert spy.menus["Start timecode in the file"][0][1] == "00:00:00:00"
+
+    def test_bad_start_tc_reprompts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        Script(monkeypatch, [True, False, "01:00:00:99", "10:00:00:12"])
+        flags = interactive.ask_broadcast("o.mxf", None, "25", {})
+        assert flags == ["--start-tc", "10:00:00:12"]
+
+    def test_mkv_asks_only_start_tc(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [True, "2"])
+        assert interactive.ask_broadcast("o.mkv", None, "30", {}) == [
+            "--start-tc",
+            "00:00:00:00",
+        ]
+        assert "Interlaced? (top field first)" not in spy.menus
+
+    def test_mpg_asks_only_interlaced(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [True, True])
+        assert interactive.ask_broadcast("o.mpg", None, "25", {}) == ["--interlaced"]
+        assert "Start timecode in the file" not in spy.menus
+
+    def test_nothing_to_ask(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        Script(monkeypatch, [])
+        assert interactive.ask_broadcast("o.3gp", None, "30", {}) == []
+
+    def test_gate_no_skips_the_rest(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        Script(monkeypatch, [False])
+        assert interactive.ask_broadcast("o.mp4", None, "30", {}) == []
+
+    def test_interlaced_preset_not_asked_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [True, ""])
+        preset = interactive.get_preset("xdcam-1080i50")
+        assert interactive.ask_broadcast("o.mxf", None, "25", preset) == []
+        assert "Interlaced? (top field first)" not in spy.menus
+
+    def test_xdcam_codec_only_at_hd_sizes(self) -> None:
+        assert "xdcam" in interactive._codec_choices("o.mxf")
+        assert "xdcam" in interactive._codec_choices("o.mxf", interactive.Resolution(1920, 1080))
+        assert "xdcam" not in interactive._codec_choices(
+            "o.mxf", interactive.Resolution(3840, 2160)
+        )
+
+    def test_frame_size_picks_first_valid(self) -> None:
+        assert interactive._frame_size(None, "nope", "720p") == interactive.Resolution(1280, 720)
+        assert interactive._frame_size(None, "") is None
+
+    def test_source_info_unreadable(self, media_file: str) -> None:
+        assert interactive._source_info(media_file) is None
+
+    def test_generate_flow_with_extras(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        Script(
+            monkeypatch,
+            ["", "o.mxf", "", "none", "25", "", "1080p", "xdcam", "", "", "", True, True, "3", ""],
+        )
+        argv = interactive.generate_flow()
+        assert argv[argv.index("--codec") + 1] == "xdcam"
+        assert "--interlaced" in argv
+        assert argv[argv.index("--start-tc") + 1] == "01:00:00:00"
+
+    def test_convert_flow_uses_source_rate(
+        self, monkeypatch: pytest.MonkeyPatch, media_file: str
+    ) -> None:
+        info = interactive.MediaInfo(
+            path=media_file, container="mp4", duration=1.0, width=1920, height=1080, fps="25"
+        )
+        monkeypatch.setattr(interactive, "probe", lambda _: info)
+        spy = Spy(monkeypatch)
+        Script(
+            monkeypatch,
+            [media_file, "o.mxf", "none", "", "", "", "xdcam", "keep", "", True, True, "4", ""],
+        )  # fmt: skip
+        argv = interactive.convert_flow()
+        assert "xdcam" in spy.menus["Codec"][0]
+        assert argv[argv.index("--start-tc") + 1] == "10:00:00:00"
+        assert "--interlaced" in argv
+
+
+class TestPresetsFitTheOutput:
+    def _offered(self, monkeypatch: pytest.MonkeyPatch, output: str) -> list[str]:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [""])
+        assert interactive.ask_preset(output) is None
+        return spy.menus["Preset"][0]
+
+    def test_mxf_offers_xdcam_and_1080i(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        offered = self._offered(monkeypatch, "o.mxf")
+        assert {"xdcam-1080i50", "xdcam-1080i5994", "broadcast-1080i", "pal25"} <= set(offered)
+        assert "web-720p" not in offered
+
+    def test_mkv_drops_interlaced_and_xdcam(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        offered = self._offered(monkeypatch, "o.mkv")
+        assert offered[0] == "none"
+        assert "broadcast-1080i" not in offered
+        assert "xdcam-1080i50" not in offered
+        assert {"df30", "web-720p", "ndf25"} <= set(offered)
+
+    def test_mp4_keeps_broadcast_1080i(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        offered = self._offered(monkeypatch, "o.mp4")
+        assert "broadcast-1080i" in offered
+        assert "xdcam-1080i50" not in offered
+
+    def test_res_menu_after_xdcam_preset(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        parse = interactive._res_parser(interactive.get_preset("xdcam-1080i50"))
+        assert parse("1080p") == interactive.Resolution(1920, 1080)
+        for bad in ("4k", "480p", "720p"):
+            with pytest.raises(interactive.VidfixError):
+                parse(bad)
+
+    def test_res_menu_after_plain_preset(self) -> None:
+        parse = interactive._res_parser(interactive.get_preset("web-720p"))
+        assert parse("4k") == interactive.Resolution(3840, 2160)
+
+    def test_generate_flow_offers_only_fitting_sizes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(
+            monkeypatch,
+            ["", "o.mxf", "", "xdcam-1080i50", "", "", "", "", "", "", "", ""],
+        )
+        argv = interactive.generate_flow()
+        assert spy.menus["Resolution"][0] == ["preset", "1080p"]
+        assert argv[argv.index("--preset") + 1] == "xdcam-1080i50"
+
+    def test_no_interlaced_question_at_720(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [True, ""])
+        size = interactive.Resolution(1280, 720)
+        assert interactive.ask_broadcast("o.mp4", None, "25", {}, size) == []
+        assert "Interlaced? (top field first)" not in spy.menus
+
+    def test_ndf_preset_offers_colons(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [True, False, "2"])
+        preset = interactive.get_preset("ndf30")
+        assert interactive.ask_broadcast("o.mp4", None, "30000/1001", preset) == [
+            "--start-tc",
+            "00:00:00:00",
+        ]
+        assert spy.menus["Start timecode in the file"][0][1] == "00:00:00:00"

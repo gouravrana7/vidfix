@@ -5,6 +5,47 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-14
+
+### What's new
+
+- **Broadcast-ready test media.** Generated tone and silence are now 48 kHz,
+  the video standard (was 44.1 kHz).
+- **Start timecode in the file, not only on the picture.** `--start-tc
+  01:00:00;00` on `generate` and `convert` stores the file's start timecode
+  (mp4, mov, mxf, mkv, webm, avi, flv, wmv, ogv); `--timecode` burn-in starts
+  from the same value. Bad values (frame 30 at 29.97, `;` at 25 fps, a
+  drop-frame label that does not exist) are stopped before anything is written.
+- **Interlaced output.** `--interlaced` writes top-field-first video, e.g.
+  1080i50 or 1080i59.94, where the format can carry it (h264 in mp4/mov/ts/avi,
+  mpeg2 in mxf/mpg/ts).
+- **XDCAM HD422.** New codec `xdcam` for `.mxf`: 4:2:2, 50 Mb/s constant rate,
+  12-frame closed GOP, at 1920x1080 or 1280x720. Presets `xdcam-1080i50` and
+  `xdcam-1080i5994`; `broadcast-1080i` is now really interlaced. MXF audio is
+  24-bit.
+- **`verify` checks sound and scan too:** `--channels`, `--sample-rate`,
+  `--audio-tracks`, `--pix-fmt`, `--field-order`, `--start-tc`.
+- `info` shows the start timecode and the scan (progressive / interlaced).
+- The wizard offers these as "Broadcast extras", and `xdcam` where the format and
+  size allow it.
+
+### Changed
+
+- Generated tone and silence are 48 kHz instead of 44.1 kHz.
+- `.mxf` audio is now 24-bit (`pcm_s24le`) for every MXF file, not only XDCAM.
+- The `broadcast-1080i` preset is now really interlaced, so it only works where
+  interlaced video can be written (mp4, mov, ts, avi, mxf, mpg); `--preset
+  broadcast-1080i -o x.mkv` now stops with a clear message.
+- The wizard only offers presets that can make the chosen file.
+
+### Fixed
+
+- `info`/`verify` lost the video stream (showed no video, 0x0) for some
+  interlaced files when no separate probe tool was installed.
+- `generate -o x.aac --audio-layout 7.1` failed with a raw error; a plain `.aac`
+  file holds at most 6 channels, so 7.1 is now stopped up front (and not offered
+  in the wizard).
+
 ## [0.4.3] - 2026-11-30
 
 ### What's new

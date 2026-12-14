@@ -12,6 +12,7 @@ from __future__ import annotations
 from fractions import Fraction
 from pathlib import Path
 
+from vidfix.core.duration import Resolution
 from vidfix.exceptions import InvalidSpecError
 
 CONTAINER_ALLOWED_CODECS: dict[str, frozenset[str]] = {
@@ -22,7 +23,7 @@ CONTAINER_ALLOWED_CODECS: dict[str, frozenset[str]] = {
     ".webm": frozenset({"vp9"}),
     ".avi": frozenset({"h264", "h265", "vp9", "prores", "mpeg2", "theora"}),
     ".ts": frozenset({"h264", "h265", "mpeg2"}),
-    ".mxf": frozenset({"prores", "mpeg2"}),
+    ".mxf": frozenset({"prores", "mpeg2", "xdcam"}),
     ".mpg": frozenset({"mpeg2"}),
     ".mpeg": frozenset({"mpeg2"}),
     ".ogv": frozenset({"theora"}),
@@ -35,10 +36,19 @@ CONTAINER_MAX_CHANNELS: dict[str, int] = {
     ".mpg": 6,
     ".mpeg": 6,
     ".mp3": 2,
+    ".aac": 6,
 }
 
 _MXF_FPS = frozenset({23.976, 24.0, 25.0, 29.97, 30.0, 48.0, 50.0, 59.94, 60.0})
 CONTAINER_FPS: dict[str, frozenset[float]] = {".mxf": _MXF_FPS}
+
+XDCAM_SIZES = frozenset({Resolution(1920, 1080), Resolution(1280, 720)})
+
+INTERLACED_CODECS: dict[str, frozenset[str]] = {
+    "h264": frozenset({".mp4", ".mov", ".ts", ".avi"}),
+    "mpeg2": frozenset({".mxf", ".mpg", ".mpeg", ".ts"}),
+    "xdcam": frozenset({".mxf"}),
+}
 
 CONTAINER_MAX_AUDIO_STREAMS: dict[str, int] = {
     ".flv": 1,
@@ -125,4 +135,26 @@ def validate_channels(channels: int, output: str) -> None:
     if cap is not None and channels > cap:
         raise InvalidSpecError(
             f"{_ext(output)} audio holds at most {cap} channels; you asked for {channels}."
+        )
+
+
+def validate_xdcam_res(res: Resolution) -> None:
+    """XDCAM HD422 is defined for 1920x1080 and 1280x720 only."""
+    if res not in XDCAM_SIZES:
+        raise InvalidSpecError(
+            f"XDCAM HD422 is 1920x1080 or 1280x720, not {res}; add --res 1080p or --res 720p."
+        )
+
+
+def validate_interlaced(codec: str, output: str, res: Resolution | None = None) -> None:
+    """Reject interlaced output where the field order would not read back correctly,
+    and 720-line video, which broadcast defines as progressive only."""
+    if res is not None and res.height == 720:
+        raise InvalidSpecError(
+            "720-line video is progressive only (720p); use 1080 lines for interlaced (1080i)."
+        )
+    if _ext(output) not in INTERLACED_CODECS.get(codec, frozenset()):
+        raise InvalidSpecError(
+            f"Interlaced {codec} in {_ext(output)} is not supported; use h264 in mp4/mov/ts/avi, "
+            "mpeg2 in mxf/mpg/ts, or xdcam in mxf."
         )
