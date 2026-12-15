@@ -89,7 +89,7 @@ class TestBuildFormatArgs:
         args = build_format_args(src, output)
         assert args == ["-i", src, "-vn", output]
 
-    @pytest.mark.parametrize(("channels", "kbps"), [(None, "128k"), (2, "128k"), (6, "384k")])
+    @pytest.mark.parametrize(("channels", "kbps"), [(None, "128k"), (2, "128k"), (6, "768k")])
     def test_aac_bitrate_follows_channels(self, channels: int | None, kbps: str) -> None:
         args = build_format_args("in.mxf", "out.mp4", channels)
         assert args[args.index("-b:a") + 1] == kbps

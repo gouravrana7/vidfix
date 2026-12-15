@@ -18,7 +18,7 @@ from vidfix.exceptions import InvalidSpecError
 CONTAINER_ALLOWED_CODECS: dict[str, frozenset[str]] = {
     ".mp4": frozenset({"h264", "h265", "vp9", "mpeg2"}),
     ".m4v": frozenset({"h264"}),
-    ".mov": frozenset({"h264", "h265", "prores", "mpeg2", "theora"}),
+    ".mov": frozenset({"h264", "h265", "prores", "mpeg2"}),
     ".mkv": frozenset({"h264", "h265", "vp9", "prores", "mpeg2", "theora"}),
     ".webm": frozenset({"vp9"}),
     ".avi": frozenset({"h264", "h265", "vp9", "prores", "mpeg2", "theora"}),

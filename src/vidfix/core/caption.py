@@ -15,11 +15,8 @@ from pathlib import Path
 from vidfix.core.ffmpeg import (
     FFmpegRunner,
     ProgressCallback,
-    audio_codec_args,
-    default_codec_for,
-    video_codec_args,
 )
-from vidfix.core.generate import drawtext_runner, escape_filter_path, find_font
+from vidfix.core.generate import escape_filter_path
 from vidfix.exceptions import InvalidSpecError
 
 _X = {"left": "w/20", "center": "(w-text_w)/2", "right": "w-text_w-w/20"}
@@ -127,38 +124,25 @@ def caption(
     runner: FFmpegRunner | None = None,
     on_progress: ProgressCallback | None = None,
 ) -> Path:
-    """Burn a caption into an existing video (audio is re-encoded for the output box)."""
-    from vidfix.core.formats import VIDEO_EXTS, prepare_output, validate_output_ext
+    """Burn a caption into an existing video; everything else is kept as convert keeps it."""
+    from vidfix.core.convert import convert
+    from vidfix.core.formats import VIDEO_EXTS, validate_output_ext
     from vidfix.core.probe import probe
 
     validate_output_ext(str(output), VIDEO_EXTS)
     runner = runner or FFmpegRunner()
     if probe(input_path, runner=runner).video_codec == "none":
         raise InvalidSpecError(f"{input_path} has no video to caption.")
-    runner = drawtext_runner(runner)
-    textfile = write_caption_file(text)
-    try:
-        vf = caption_filter(
-            textfile,
-            position=position,
-            size=size,
-            color=color,
-            font=find_font(),
-            start=start,
-            end=end,
-        )
-        validate_color(color, runner)
-        prepare_output(output, input_path)
-        codec = default_codec_for(str(output))
-        args = [
-            "-i",
-            str(input_path),
-            "-vf",
-            vf,
-            *video_codec_args(codec, str(output)),
-            *audio_codec_args(str(output)),
-        ]
-        runner.run([*args, str(output)], on_progress=on_progress)
-    finally:
-        Path(textfile).unlink(missing_ok=True)
+    convert(
+        input_path,
+        output,
+        text=text,
+        position=position,
+        size=size,
+        color=color,
+        start=start,
+        end=end,
+        runner=runner,
+        on_progress=on_progress,
+    )
     return Path(output)

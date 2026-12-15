@@ -522,3 +522,19 @@ class TestColor:
     def test_ffprobe_json_untagged(self) -> None:
         info = parse_ffprobe_json(FFPROBE_JSON, "clip.mp4")
         assert (info.color, info.color_range) == ("unknown/unknown/unknown", None)
+
+
+class TestSubtitleCodecs:
+    def test_json(self) -> None:
+        payload = FFPROBE_JSON.replace(
+            '"streams": [',
+            '"streams": [{"index": 9, "codec_type": "subtitle", "codec_name": "subrip"},',
+            1,
+        )
+        assert parse_ffprobe_json(payload, "clip.mkv").subtitle_codecs == ["subrip"]
+
+    def test_banner(self) -> None:
+        banner = FFMPEG_BANNER + "  Stream #0:2(eng): Subtitle: hdmv_pgs_subtitle\n"
+        info = parse_ffmpeg_banner(banner, "clip.mkv")
+        assert info.subtitle_codecs == ["hdmv_pgs_subtitle"]
+        assert parse_ffmpeg_banner(FFMPEG_BANNER, "clip.mkv").subtitle_codecs == []

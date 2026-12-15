@@ -122,15 +122,17 @@ def interlaced_args(codec_args: list[str]) -> list[str]:
     return [*codec_args[:at], codec_args[at] + "+ildct+ilme", *codec_args[at + 1 :]]
 
 
-AAC_KBPS_PER_CHANNEL = 64
+AAC_KBPS_PER_CHANNEL = 128
 
 
 def audio_codec_args(output: str, channels: int | None = None) -> list[str]:
     """Audio encoder arguments picked by output container extension.
 
-    AAC gets 64 kb/s a channel (128k for mono/stereo); 128k across 5.1 distorts levels.
+    AAC gets 128 kb/s for mono/stereo and 128k a channel above that: at 64k a
+    channel a 5.1 line-up tone came out up to 3.7 dB hot on the center channel.
     """
-    kbps = AAC_KBPS_PER_CHANNEL * max(channels or 2, 2)
+    count = channels or 2
+    kbps = AAC_KBPS_PER_CHANNEL * (count if count > 2 else 1)
     return list(
         _CONTAINER_AUDIO.get(Path(output).suffix.lower(), ["-c:a", "aac", "-b:a", f"{kbps}k"])
     )

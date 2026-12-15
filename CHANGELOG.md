@@ -5,6 +5,69 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `convert`, `caption` and `format` (video to video) changed things you did not
+  ask to change. They now keep, when the output can hold it:
+  - the source's codec (a ProRes `.mov` became H.264 unless you passed
+    `--codec prores`), so plain trims stream-copy again;
+  - the pixel format (4:2:2 and 10-bit no longer drop to 4:2:0 8-bit);
+  - interlacing (an interlaced source stays top field first; where the output
+    can't carry it, the file is progressive and a warning says so);
+  - every audio track (only the first was kept: 8 mono tracks became 1) and
+    soft subtitles.
+- `convert --audio tone|silence` makes as many tracks and channels as the
+  source had (a stereo source got mono), and the silence lasts as long as the
+  video.
+- Trimming an MPEG-2/XDCAM `.mxf` wrote a file with a broken index; it is now
+  re-encoded instead of stream-copied.
+- `--fps 29.970`, `59.940` or `23.9760` (trailing zeros) are the NTSC rates,
+  not 29.97 exactly.
+- A clock duration with 60 or more seconds (`1:75`) is refused instead of read
+  as 135 s.
+- `convert` with nothing to change into the same file type stops with a clear
+  message instead of re-encoding.
+- `verify` exits 2 when the command itself is wrong (missing file, nothing to
+  check), so CI can tell that apart from a failed check (exit 1).
+- A 5.1/7.1 line-up tone in AAC (mp4, mov, mkv, ...) came out up to 3.7 dB
+  too loud on some channels (a -1 dBFS tone peaked at +3.4 dBTP). Surround AAC
+  now gets 128 kb/s per channel, which keeps each channel within about 1 dB.
+  For exact levels use PCM (`.wav`, `.mxf`); AAC never carries a 1 kHz tone on
+  the LFE channel.
+- `attach --subs` (no audio file) kept only the first audio track and re-encoded
+  to the container's default codec; it now keeps every track, the codec, 4:2:2,
+  interlacing and the start timecode, like `convert`.
+- ProRes 4444 stays 4444 (it became 4:2:2); a 10-bit or HDR source stays
+  10-bit going to H.265 or VP9, with its wide-color tags.
+- PCM audio stays PCM in `.mov` and `.mkv` (it became AAC), and a source's start
+  timecode carries over to every file type that can store one.
+- Theora is no longer offered in `.mov`: players read its frame rate wrong
+  (25 fps showed as about 2 fps).
+- A full-range (0-255) source stays full range when re-encoded; it was
+  squeezed to broadcast range (16-235).
+- Subtitle tracks made of pictures (Blu-ray/DVD) can't become text; they are
+  left out with a warning instead of failing the conversion.
+- `convert --audio tone|silence` makes no more tracks than the output holds
+  (`.flv` got 8 tone tracks).
+- `convert --smooth` on a single-frame clip wrote an empty file; it now stops with
+  a clear message.
+- `attach --subs` with an empty or non-subtitle file, and `generate --pattern
+  solid:COLOR` with an unknown color, stop with a clear message instead of an
+  FFmpeg error dump.
+- A caption whose `--start` is after the end of the video is refused (it never
+  showed up). `generate --text ""` is refused like `caption --text ""`.
+- `verify` refuses `nan`/`inf` tolerances and levels as a usage error (exit 2).
+- `variants --res ""` shows a resolution example in its error.
+- The wizard asks again when a convert would change nothing, instead of failing
+  after the last question.
+- `generate` to a picture (`.png`, ...) with `--audio-layout` or `--tone-level`
+  stops with a clear message instead of ignoring them.
+- Help text: `left`/`right` layouts are 2 channels with sound on one side,
+  `attach --audio` replaces the source audio, and `verify --channels` reads the
+  first audio track.
+
 ## [0.5.0] - 2026-12-14
 
 ### What's new

@@ -163,15 +163,24 @@ def test_check_levels_reads_stats_file_and_removes_it() -> None:
 
 
 def test_stats_file_removed_when_ffmpeg_fails() -> None:
+    seen: list[Path] = []
+
+    def failing_run(args: list[str]) -> FFmpegResult:
+        vf = args[args.index("-vf") + 1]
+        stats = Path(vf.split("file='", 1)[1].rstrip("'").replace("\\:", ":"))
+        assert stats.exists()
+        seen.append(stats)
+        raise RuntimeError("boom")
+
     runner = MagicMock()
-    runner.run.side_effect = RuntimeError("boom")
+    runner.run.side_effect = failing_run
     with (
         patch("vidfix.core.legal.probe", return_value=_info()),
-        patch("vidfix.core.legal.os.unlink") as unlink,
-        pytest.raises(RuntimeError),
+        pytest.raises(RuntimeError, match="boom"),
     ):
         check_levels("in.mov", runner=runner)
-    unlink.assert_called_once()
+    assert len(seen) == 1
+    assert not seen[0].exists()
 
 
 def _lavfi(tmp_path: Path, name: str, source: str, *extra: str) -> Path:

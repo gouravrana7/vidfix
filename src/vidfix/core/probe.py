@@ -75,6 +75,7 @@ class MediaInfo(BaseModel):
     bitrate: int | None = None
     audio: AudioInfo | None = None
     audio_track_count: int = 0
+    subtitle_codecs: list[str] = []
     timecode: str | None = None
     field_order: str | None = None
     color_range: str | None = None
@@ -210,6 +211,11 @@ def parse_ffprobe_json(payload: str, path: str) -> MediaInfo:
         bitrate=_first_int(fmt.get("bit_rate")),
         audio=audio_info,
         audio_track_count=len(audio_streams),
+        subtitle_codecs=[
+            str(s.get("codec_name", "unknown"))
+            for s in streams
+            if s.get("codec_type") == "subtitle"
+        ],
         timecode=timecode,
         **video_fields,
     )
@@ -317,6 +323,7 @@ def parse_ffmpeg_banner(stderr: str, path: str) -> MediaInfo:
         bitrate=int(bitrate_text) * 1000 if bitrate_text.isdigit() else None,
         audio=audio_info,
         audio_track_count=len(re.findall(r"Stream #\d+:\d+.*?: Audio:", stderr)),
+        subtitle_codecs=re.findall(r"Stream #\d+:\d+.*?: Subtitle: (\w+)", stderr),
         timecode=timecode_m.group(1) if timecode_m else None,
         **video_fields,
     )

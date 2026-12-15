@@ -480,3 +480,13 @@ class TestVerifyRunsDetectors:
         monkeypatch.setattr(mod, "measure_audio", lambda path, runner, tracks=1: (-20.0, -0.5, ()))
         result = mod.verify("f.mp4", true_peak=-1, runner=object())  # type: ignore[arg-type]
         assert not result.passed and result.checks[0].actual == "-0.5 dBTP"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"duration_tolerance": float("nan")}, {"loudness": float("nan")},
+     {"true_peak": float("inf")}, {"fps_tolerance": float("inf")}],
+)  # fmt: skip
+def test_nan_and_inf_refused(kwargs: dict[str, float]) -> None:
+    with pytest.raises(InvalidSpecError, match="nan or inf"):
+        check_specs(INFO, **kwargs)  # type: ignore[arg-type]

@@ -100,7 +100,7 @@ class TestVerifyQc:
 
         monkeypatch.setattr(cli.verify_mod, "verify", no_picture)
         result = runner.invoke(cli.app, ["verify", "f.wav", "--legal"])
-        assert result.exit_code == 1
+        assert result.exit_code == 2
         assert "No picture to check levels in." in combined_output(result)
 
     def test_help_names_ranges(self) -> None:

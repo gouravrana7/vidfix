@@ -55,12 +55,16 @@ SLATE_SECONDS = 2.0
 HD_HEIGHT = 720
 
 
-def color_vf(height: int) -> str:
-    """Tag video as HD standard (BT.709) from 720 lines up, SD standard (SMPTE 170M) below."""
+def color_vf(height: int, full_range: bool = False) -> str:
+    """Tag video as HD standard (BT.709) from 720 lines up, SD standard (SMPTE 170M) below.
+
+    Broadcast range (16-235) unless ``full_range`` keeps a full-range (0-255) source full.
+    """
     std, matrix = ("bt709", "bt709") if height >= HD_HEIGHT else ("smpte170m", "bt601")
+    level = "pc" if full_range else "tv"
     return (
-        f"scale=out_color_matrix={matrix}:out_range=tv,"
-        f"setparams=colorspace={std}:color_primaries={std}:color_trc={std}:range=tv"
+        f"scale=out_color_matrix={matrix}:out_range={level},"
+        f"setparams=colorspace={std}:color_primaries={std}:color_trc={std}:range={level}"
     )
 
 
@@ -366,6 +370,11 @@ def build_generate_args(
     image = suffix in IMAGE_EXTS
     if image and timecode:
         raise InvalidSpecError("Timecode needs a moving video; a picture has only one frame.")
+    if image and (layout or tone_level is not None):
+        raise InvalidSpecError(
+            "A picture has no sound; drop --audio-layout/--tone-level, or pick a video "
+            "or audio file type."
+        )
     if interlaced and (audio_only or image):
         raise InvalidSpecError("Interlaced output needs a moving video, not audio or a picture.")
     if slate_vf and (audio_only or image):
@@ -489,15 +498,17 @@ def generate(
     out = Path(output)
     runner = runner or FFmpegRunner()
     on_video = (countdown is not None or slate) and out.suffix.lower() in VIDEO_EXTS
-    if timecode or text or on_video:
+    if timecode or text is not None or on_video:
         runner = drawtext_runner(runner)
+    if pattern.startswith("solid:"):
+        validate_color(pattern.split(":", 1)[1], runner)
 
     fps_value, duration_value, res_value = (
         parse_fps(fps),
         parse_duration(duration),
         parse_resolution(res),
     )
-    textfile = write_caption_file(text) if text else None
+    textfile = write_caption_file(text) if text is not None else None
     slatefile = (
         write_caption_file(
             slate_text(
@@ -541,7 +552,7 @@ def generate(
             countdown=countdown,
             mono_tracks=mono_tracks,
         )
-        if text:
+        if text is not None:
             validate_color(color, runner)
         prepare_output(out)
         runner.run(args, on_progress=on_progress)

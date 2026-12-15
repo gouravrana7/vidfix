@@ -284,3 +284,10 @@ class TestInterlaceErrorOrder:
     ) -> None:
         with pytest.raises(InvalidSpecError, match=message):
             validate_interlaced(codec, output, res, fps)
+
+
+def test_theora_not_allowed_in_mov() -> None:
+    from vidfix.core.capabilities import validate_codec
+
+    with pytest.raises(InvalidSpecError):
+        validate_codec("theora", "o.mov")

@@ -61,3 +61,8 @@ class TestRunMatrix:
         assert len(results) == 1 and results[0].ok is False
         assert "encode failed" in (results[0].error or "")
         assert seen == results
+
+
+def test_empty_resolution_list_shows_resolution_example() -> None:
+    with pytest.raises(InvalidSpecError, match="720p,1080p"):
+        parse_list(" , ", "resolution")

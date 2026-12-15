@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from fractions import Fraction
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from vidfix.core.capabilities import (
     can_copy_video,
@@ -18,6 +19,7 @@ from vidfix.core.capabilities import (
     validate_channels,
     validate_fps,
 )
+from vidfix.core.duration import Resolution
 from vidfix.core.ffmpeg import (
     FFmpegRunner,
     ProgressCallback,
@@ -26,6 +28,9 @@ from vidfix.core.ffmpeg import (
     video_codec_args,
 )
 from vidfix.exceptions import InvalidSpecError
+
+if TYPE_CHECKING:
+    from vidfix.core.probe import MediaInfo
 
 SUBTITLE_CODECS = {
     ".mp4": "mov_text",
@@ -37,6 +42,20 @@ SUBTITLE_CODECS = {
 
 
 SUBTITLE_EXTS = frozenset({".srt", ".vtt", ".ass", ".ssa"})
+
+
+SUBTITLE_MARKERS = {".srt": "-->", ".vtt": "-->", ".ass": "Dialogue:", ".ssa": "Dialogue:"}
+
+
+def check_subtitle_file(path: str | Path) -> None:
+    """Refuse an empty or non-subtitle file before FFmpeg chokes on it."""
+    marker = SUBTITLE_MARKERS.get(Path(path).suffix.lower())
+    if marker is None:
+        return
+    data = Path(path).read_bytes()
+    if marker.encode() not in data and marker.encode("utf-16-le") not in data:
+        example = "00:00:01,000 --> 00:00:02,000" if marker == "-->" else "'Dialogue:' lines"
+        raise InvalidSpecError(f"{path} has no subtitles in it; expected timings like {example}.")
 
 
 def subtitle_codec(output: str) -> str:
@@ -52,13 +71,17 @@ def build_attach_args(
     burn: bool = False,
     video_codec: str | None = None,
     channels: int | None = None,
+    source: MediaInfo | None = None,
 ) -> list[str]:
     """Pure builder for the attach/mux FFmpeg argument list.
 
     ``audios`` maps to one output audio track per file, in the order given.
     ``video_codec`` is the source video codec (vidfix name) when known; ``channels`` is
-    the most channels of any kept track (sets the AAC bitrate).
+    the most channels of any kept track (sets the AAC bitrate). With ``source`` (the
+    probed video), a re-encode keeps its codec, pixel format, interlacing and timecode,
+    and with no audio file every source audio track is kept.
     """
+    from vidfix.core.convert import audio_maps, keep_video, kept_audio_codec, kept_timecode
     from vidfix.core.formats import VIDEO_EXTS, validate_output_ext
     from vidfix.core.generate import escape_filter_path
 
@@ -104,20 +127,34 @@ def build_attach_args(
     if audio_indices:
         for ai in audio_indices:
             args += ["-map", f"{ai}:a:0"]
+    elif source is not None:
+        args += audio_maps(source, output)[0]
     else:
         args += ["-map", "0:a:0?"]
     if subs_idx is not None:
         args += ["-map", f"{subs_idx}:s:0"]
 
-    if burn:
-        assert subs is not None
-        args += ["-vf", f"subtitles='{escape_filter_path(subs)}'"]
-    if burn or not can_copy_video(video, output, video_codec):
-        args += video_codec_args(default_codec_for(output), output)
-    else:
+    vf = [f"subtitles='{escape_filter_path(subs)}'"] if burn and subs is not None else []
+    if not vf and can_copy_video(video, output, video_codec):
         args += ["-c:v", "copy"]
+    elif source is None:
+        args += [
+            *(["-vf", vf[0]] if vf else []),
+            *video_codec_args(default_codec_for(output), output),
+        ]
+    else:
+        codec_args, interlaced = keep_video(
+            source, output, Resolution(source.width, source.height), source.fps_fraction
+        )
+        vf += ["setfield=tff"] if interlaced else []
+        args += [*(["-vf", ",".join(vf)] if vf else []), *codec_args]
+    if source is not None:
+        args += kept_timecode(source, output, source.fps_fraction)
 
-    args += audio_codec_args(output, channels)
+    if source is not None and not audio_indices:
+        args += kept_audio_codec(source, output, channels)
+    else:
+        args += audio_codec_args(output, channels)
     if audio_indices:
         args += ["-shortest"]
 
@@ -155,6 +192,8 @@ def attach(
     for extra in [*(audios or []), *([str(subs)] if subs is not None else [])]:
         if not Path(extra).is_file():
             raise InvalidSpecError(f"File not found: {extra}")
+    if subs is not None:
+        check_subtitle_file(subs)
     source = probe(video, runner=runner)
     if source.video_codec == "none":
         raise InvalidSpecError(f"{video} has no video to attach onto.")
@@ -176,6 +215,7 @@ def attach(
         burn=burn,
         video_codec=by_probe_name.get(source.video_codec),
         channels=max((info.channels or 0 for info in kept), default=0) or None,
+        source=source,
     )
     prepare_output(output, video, *(audios or []), *([subs] if subs is not None else []))
     if burn:

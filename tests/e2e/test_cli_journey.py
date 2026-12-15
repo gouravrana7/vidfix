@@ -101,7 +101,7 @@ class TestGenerate:
 
 
 class TestVerifyExitCode:
-    """Verify is documented as a CI gate: exit 0 on pass, 1 on fail.
+    """Verify is documented as a CI gate: exit 0 on pass, 1 on fail, 2 on bad usage.
 
     Nothing else in the suite runs that contract against a real file, and a
     gate with the wrong exit code fails silently in every pipeline using it.
@@ -131,6 +131,13 @@ class TestVerifyExitCode:
         done = cli("verify", str(clip), "--fps", "60", "--json")
         assert done.returncode == 1
         assert json.loads(done.stdout or "")["passed"] is False
+
+    def test_a_missing_file_is_bad_usage_not_a_failed_check(self, tmp_path: Path) -> None:
+        done = cli("verify", str(tmp_path / "nope.mp4"), "--fps", "30")
+        assert done.returncode == 2, said(done)
+
+    def test_nothing_to_check_is_bad_usage(self, clip: Path) -> None:
+        assert cli("verify", str(clip)).returncode == 2
 
 
 class TestConvert:
@@ -211,3 +218,53 @@ class TestTheWholeJourney:
         info = probe(final)
         assert (info.width, info.height) == (80, 80)
         assert info.fps_float == pytest.approx(15, abs=0.01)
+
+
+@pytest.fixture(scope="module")
+def master(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An 8-track interlaced XDCAM master with a start timecode, made through the CLI."""
+    out = tmp_path_factory.mktemp("bc") / "master.mxf"
+    ok(
+        "generate", "-o", str(out), "--preset", "xdcam-1080i50", "--mono-tracks", "8",
+        "--duration", "4s", "--start-tc", "10:00:00:00",
+    )  # fmt: skip
+    return out
+
+
+class TestBroadcastJourneyKeepsWhatWasNotAsked:
+    """A broadcast master through convert, attach and format: only the asked thing changes.
+
+    An 8-track interlaced XDCAM file used to come out with one audio track, 4:2:0
+    and progressive after a plain trim, caption or container change.
+    """
+
+    def test_trim_keeps_tracks_fields_and_timecode(self, master: Path, tmp_path: Path) -> None:
+        out = tmp_path / "trim.mxf"
+        ok("convert", str(master), "--duration", "2s", "-o", str(out))
+        gate = cli(
+            "verify", str(out), "--audio-tracks", "8", "--pix-fmt", "yuv422p",
+            "--field-order", "tff", "--start-tc", "10:00:00:00", "--duration", "2",
+        )  # fmt: skip
+        assert gate.returncode == 0, said(gate)
+
+    def test_attach_subtitles_keeps_every_track(self, master: Path, tmp_path: Path) -> None:
+        srt = tmp_path / "s.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nHello\n", encoding="utf-8")
+        out = tmp_path / "subbed.mkv"
+        ok("attach", str(master), "--subs", str(srt), "-o", str(out))
+        assert cli("verify", str(out), "--audio-tracks", "8").returncode == 0
+
+    def test_format_change_keeps_422(self, master: Path, tmp_path: Path) -> None:
+        out = tmp_path / "master.mov"
+        ok("format", str(master), "-o", str(out))
+        gate = cli("verify", str(out), "--audio-tracks", "8", "--pix-fmt", "yuv422p")
+        assert gate.returncode == 0, said(gate)
+
+    def test_same_type_with_nothing_to_change_is_refused(
+        self, master: Path, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "same.mxf"
+        done = cli("convert", str(master), "-o", str(out))
+        assert done.returncode == 1
+        assert "Nothing to change" in spoke(done)
+        assert not out.exists()

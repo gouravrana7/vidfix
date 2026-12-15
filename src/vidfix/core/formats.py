@@ -114,6 +114,11 @@ def to_format(
     source = probe(input_path, runner=runner)
     channels = source.audio.channels if source.audio else None
     args = build_format_args(str(input_path), str(output), channels)
+    video_to_video = media_kind(str(input_path)) == media_kind(str(output)) == "video"
+    if video_to_video and Path(output).suffix.lower() != ".gif":
+        from vidfix.core.convert import build_convert_plan
+
+        args = build_convert_plan(str(input_path), str(output), source).args
     if media_kind(str(output)) == "audio" and source.audio is None:
         raise InvalidSpecError(f"{input_path} has no audio track to extract.")
     prepare_output(output, input_path)

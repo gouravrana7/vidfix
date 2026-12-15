@@ -11,6 +11,7 @@ import pytest
 
 from vidfix import generate, probe
 from vidfix.core.capabilities import CONTAINER_ALLOWED_CODECS
+from vidfix.core.ffmpeg import CODEC_PROBE_NAMES
 
 pytestmark = pytest.mark.integration
 
@@ -240,7 +241,7 @@ class TestVerifyCli:
         from vidfix.cli import app
 
         result = CliRunner().invoke(app, ["verify", str(tiny_clip)])
-        assert result.exit_code == 1
+        assert result.exit_code == 2
 
 
 VIDEO_CONTAINERS = ["mp4", "mov", "mkv", "avi", "webm", "mxf", "mpg", "ogv", "flv", "wmv", "3gp"]
@@ -315,8 +316,8 @@ class TestGenerateEveryFileType:
 class TestConvertEveryCombination:
     """`vidfix convert` from every container to every container: the full matrix.
 
-    The target container must always get a codec that plays in it, regardless of
-    what the source was.
+    The source's codec is kept when the target container holds it; otherwise the
+    target gets a codec that plays in it. Same type with nothing to change is refused.
     """
 
     @pytest.mark.parametrize("dst", VIDEO_CONTAINERS)
@@ -325,9 +326,22 @@ class TestConvertEveryCombination:
         self, video_sources: dict[str, Path], tmp_path: Path, src: str, dst: str
     ) -> None:
         out = tmp_path / f"{src}_to.{dst}"
+        if src == dst:
+            from typer.testing import CliRunner
+
+            from vidfix.cli import app
+
+            result = CliRunner().invoke(app, ["convert", str(video_sources[src]), "-o", str(out)])
+            assert result.exit_code == 1
+            assert not out.exists()
+            return
         _run_cli(["convert", str(video_sources[src]), "-o", str(out)])
         info = probe(out)
-        assert info.video_codec == EXPECTED_VIDEO_CODEC[dst]
+        source_codec = EXPECTED_VIDEO_CODEC[src]
+        kept = {v: k for k, v in CODEC_PROBE_NAMES.items() if k != "xdcam"}[source_codec]
+        allowed = CONTAINER_ALLOWED_CODECS.get(f".{dst}")
+        keeps = allowed is None or kept in allowed
+        assert info.video_codec == (source_codec if keeps else EXPECTED_VIDEO_CODEC[dst])
         assert (info.width, info.height) == (160, 120)
 
 
@@ -1647,3 +1661,115 @@ class TestDeliveryChecksRealFfmpeg:
         out = tmp_path / "a.wav"
         generate(out, duration="1")
         assert not verify(out, no_black=True).passed
+
+
+@pytest.fixture(scope="module")
+def xdcam_8track(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An 8 s interlaced XDCAM HD422 .mxf with 8 mono tracks."""
+    out = tmp_path_factory.mktemp("keep") / "x.mxf"
+    generate(
+        out, fps="25", duration="8", res="1920x1080", codec="xdcam", interlaced=True,
+        mono_tracks=8,
+    )  # fmt: skip
+    return out
+
+
+class TestKeepsWhatWasNotAsked:
+    @pytest.mark.parametrize("command", [["--duration", "3s"], ["--duration", "10s"]])
+    def test_convert_keeps_xdcam_tracks_and_fields(
+        self, xdcam_8track: Path, tmp_path: Path, command: list[str]
+    ) -> None:
+        out = tmp_path / "o.mxf"
+        _run_cli(["convert", str(xdcam_8track), *command, "-o", str(out)])
+        info = probe(out)
+        assert (info.video_codec, info.pix_fmt) == ("mpeg2video", "yuv422p")
+        assert info.field_order == "tff"
+        assert info.audio_track_count == 8
+        assert _decodes(out)
+
+    def test_format_and_caption_keep_tracks(self, xdcam_8track: Path, tmp_path: Path) -> None:
+        mov = tmp_path / "o.mov"
+        _run_cli(["format", str(xdcam_8track), "-o", str(mov)])
+        assert probe(mov).audio_track_count == 8
+        assert probe(mov).pix_fmt == "yuv422p"
+        from vidfix.core.generate import drawtext_available
+
+        if drawtext_available():
+            cap = tmp_path / "c.mxf"
+            _run_cli(["caption", str(xdcam_8track), "--text", "hi", "-o", str(cap)])
+            assert probe(cap).audio_track_count == 8
+            assert _decodes(cap)
+
+    def test_prores_trim_stays_prores(self, tmp_path: Path) -> None:
+        src = tmp_path / "p.mov"
+        generate(src, fps="25", duration="4", res="320x240", codec="prores")
+        out = tmp_path / "o.mov"
+        _run_cli(["convert", str(src), "--duration", "2s", "-o", str(out)])
+        assert probe(out).video_codec == "prores"
+
+    def test_subtitles_carry_over(self, tiny_clip: Path, tmp_path: Path) -> None:
+        srt = tmp_path / "s.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nHello\n")
+        subbed = tmp_path / "s.mp4"
+        _run_cli(["attach", str(tiny_clip), "--subs", str(srt), "-o", str(subbed)])
+        out = tmp_path / "o.mkv"
+        _run_cli(["convert", str(subbed), "--fps", "25", "-o", str(out)])
+        from vidfix.core.ffmpeg import FFmpegRunner
+
+        stderr = FFmpegRunner().run(["-i", str(out)], check=False).stderr
+        assert "Subtitle" in stderr
+
+    def test_attach_subs_keeps_all_tracks(self, xdcam_8track: Path, tmp_path: Path) -> None:
+        srt = tmp_path / "s.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nHello\n")
+        out = tmp_path / "o.mkv"
+        _run_cli(["attach", str(xdcam_8track), "--subs", str(srt), "-o", str(out)])
+        info = probe(out)
+        assert info.audio_track_count == 8
+        assert (info.video_codec, info.pix_fmt) == ("mpeg2video", "yuv422p")
+        assert _decodes(out)
+
+    def test_prores_4444_stays_4444(self, tmp_path: Path) -> None:
+        src = tmp_path / "p.mov"
+        generate(src, fps="25", duration="2", res="320x240", codec="prores")
+        hq = tmp_path / "hq.mov"
+        from vidfix.core.ffmpeg import FFmpegRunner
+
+        FFmpegRunner().run(
+            ["-i", str(src), "-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuv444p10le",
+             "-c:a", "copy", str(hq)]
+        )  # fmt: skip
+        out = tmp_path / "o.mov"
+        _run_cli(["convert", str(hq), "--fps", "30", "-o", str(out)])
+        assert str(probe(out).pix_fmt).startswith("yuv444")
+
+
+class TestCornerCasesRealFfmpeg:
+    def test_unknown_solid_color_refused(self, tmp_path: Path) -> None:
+        from vidfix.exceptions import InvalidSpecError
+
+        with pytest.raises(InvalidSpecError, match="Unknown color"):
+            generate(tmp_path / "o.mp4", pattern="solid:nope", duration="1")
+        assert not (tmp_path / "o.mp4").exists()
+
+    def test_empty_generate_text_refused(self, tmp_path: Path) -> None:
+        from vidfix.core.generate import drawtext_available
+        from vidfix.exceptions import InvalidSpecError
+
+        if not drawtext_available():
+            pytest.skip("no drawtext in this FFmpeg build")
+        with pytest.raises(InvalidSpecError, match="Caption text is empty"):
+            generate(tmp_path / "o.mp4", text="  ", duration="1")
+
+    def test_attach_empty_srt_refused(self, tiny_clip: Path, tmp_path: Path) -> None:
+        from typer.testing import CliRunner
+
+        from vidfix.cli import app
+
+        srt = tmp_path / "e.srt"
+        srt.write_text("")
+        result = CliRunner().invoke(
+            app, ["attach", str(tiny_clip), "--subs", str(srt), "-o", str(tmp_path / "o.mkv")]
+        )
+        assert result.exit_code == 1
+        assert "has no subtitles" in " ".join(result.output.split())

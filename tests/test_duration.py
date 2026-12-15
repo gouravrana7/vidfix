@@ -144,3 +144,19 @@ class TestFfmpegPrintedRates:
     )
     def test_printed_rates_map_to_exact(self, printed: str, exact: Fraction) -> None:
         assert parse_fps(printed) == exact
+
+
+class TestClockAndTrailingZeros:
+    @pytest.mark.parametrize("spec", ["1:75", "1:60", "1:00:60"])
+    def test_seconds_60_or_more_refused(self, spec: str) -> None:
+        with pytest.raises(InvalidSpecError, match="seconds must be < 60"):
+            parse_duration(spec)
+
+    @pytest.mark.parametrize(
+        ("spec", "expected"),
+        [("29.970", Fraction(30000, 1001)), ("59.940", Fraction(60000, 1001)),
+         ("23.9760", Fraction(24000, 1001)), ("23.980", Fraction(24000, 1001)),
+         ("30.000", Fraction(30))],
+    )  # fmt: skip
+    def test_trailing_zeros_keep_ntsc(self, spec: str, expected: Fraction) -> None:
+        assert parse_fps(spec) == expected
