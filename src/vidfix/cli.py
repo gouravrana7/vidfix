@@ -776,7 +776,8 @@ def probe(
         console.print_json(info.model_dump_json())
         return
 
-    table = Table(title=str(input), show_header=False)
+    console.print(str(input), soft_wrap=True, markup=False, highlight=False, style="italic")
+    table = Table(show_header=False)
     table.add_column(style="bold cyan")
     table.add_column()
     kind = "audio" if info.video_codec == "none" else "video"

@@ -440,7 +440,7 @@ class TestSlate:
             def run(self, args: list[str], on_progress: object = None) -> None:
                 seen.append(args)
                 vf = args[args.index("-vf") + 1]
-                path = vf.split("textfile='")[1].split("'")[0]
+                path = vf.split("textfile='")[1].split("'")[0].replace("\\:", ":")
                 files.append(path)
                 assert Path(path).read_text().startswith("clip\n")
 
