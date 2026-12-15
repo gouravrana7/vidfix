@@ -89,6 +89,21 @@ class TestBuildFormatArgs:
         args = build_format_args(src, output)
         assert args == ["-i", src, "-vn", output]
 
+    @pytest.mark.parametrize(("channels", "kbps"), [(None, "128k"), (2, "128k"), (6, "384k")])
+    def test_aac_bitrate_follows_channels(self, channels: int | None, kbps: str) -> None:
+        args = build_format_args("in.mxf", "out.mp4", channels)
+        assert args[args.index("-b:a") + 1] == kbps
+
+    def test_audio_to_wav_is_24_bit(self) -> None:
+        assert build_format_args("a.mp4", "b.wav") == [
+            "-i",
+            "a.mp4",
+            "-vn",
+            "-c:a",
+            "pcm_s24le",
+            "b.wav",
+        ]
+
     def test_audio_to_video_rejected(self) -> None:
         with pytest.raises(InvalidSpecError, match="generate"):
             build_format_args("song.mp3", "out.mp4")

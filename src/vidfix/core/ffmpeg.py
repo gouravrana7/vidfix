@@ -12,6 +12,7 @@ import subprocess
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 from vidfix.exceptions import ConversionError, FFmpegNotFoundError, InvalidSpecError
@@ -28,6 +29,13 @@ VIDEO_CODECS: dict[str, tuple[str, ...]] = {
     "vp9": ("-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32", "-pix_fmt", "yuv420p"),
     "mpeg2": ("-c:v", "mpeg2video", "-pix_fmt", "yuv420p", "-qscale:v", "4"),
     "theora": ("-c:v", "libtheora", "-q:v", "7"),
+    "xdcam": (
+        "-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-profile:v", "0", "-level:v", "2",
+        "-b:v", "50M", "-minrate", "50M", "-maxrate", "50M",
+        "-bufsize", "17825792", "-rc_init_occupancy", "17825792",
+        "-g", "12", "-bf", "2", "-flags", "+cgop", "-sc_threshold", "1000000000",
+        "-intra_vlc", "1", "-non_linear_quant", "1", "-dc", "10", "-qmin", "1", "-qmax", "12",
+    ),
 }  # fmt: skip
 
 FAST_OVERRIDES: dict[str, tuple[str, ...]] = {
@@ -43,6 +51,7 @@ CODEC_PROBE_NAMES: dict[str, str] = {
     "vp9": "vp9",
     "mpeg2": "mpeg2video",
     "theora": "theora",
+    "xdcam": "mpeg2video",
 }
 
 CONTAINER_CODECS: dict[str, str] = {
@@ -91,15 +100,40 @@ def video_codec_args(codec: str, output: str | None = None, fast: bool = False) 
 _CONTAINER_AUDIO: dict[str, list[str]] = {
     ".webm": ["-c:a", "libopus"],
     ".ogv": ["-c:a", "libvorbis"],
-    ".mpg": ["-c:a", "ac3"],
-    ".mpeg": ["-c:a", "ac3"],
-    ".mxf": ["-c:a", "pcm_s16le", "-ar", "48000"],
+    ".mpg": ["-c:a", "mp2"],
+    ".mpeg": ["-c:a", "mp2"],
+    ".mxf": ["-c:a", "pcm_s24le", "-ar", "48000"],
+    ".wav": ["-c:a", "pcm_s24le"],
 }
 
 
-def audio_codec_args(output: str) -> list[str]:
-    """Audio encoder arguments picked by output container extension."""
-    return list(_CONTAINER_AUDIO.get(Path(output).suffix.lower(), ["-c:a", "aac", "-b:a", "128k"]))
+def xdcam_gop(codec_args: list[str], fps: Fraction) -> list[str]:
+    """XDCAM HD422 GOP length: 12 frames for 25/50 Hz rates, 15 for 29.97/59.94/23.976."""
+    gop = "12" if round(fps) % 25 == 0 else "15"
+    at = codec_args.index("-g") + 1
+    return [*codec_args[:at], gop, *codec_args[at + 1 :]]
+
+
+def interlaced_args(codec_args: list[str]) -> list[str]:
+    """Codec arguments that encode interlaced fields (joined to any existing ``-flags``)."""
+    if "-flags" not in codec_args:
+        return [*codec_args, "-flags", "+ildct+ilme"]
+    at = codec_args.index("-flags") + 1
+    return [*codec_args[:at], codec_args[at] + "+ildct+ilme", *codec_args[at + 1 :]]
+
+
+AAC_KBPS_PER_CHANNEL = 64
+
+
+def audio_codec_args(output: str, channels: int | None = None) -> list[str]:
+    """Audio encoder arguments picked by output container extension.
+
+    AAC gets 64 kb/s a channel (128k for mono/stereo); 128k across 5.1 distorts levels.
+    """
+    kbps = AAC_KBPS_PER_CHANNEL * max(channels or 2, 2)
+    return list(
+        _CONTAINER_AUDIO.get(Path(output).suffix.lower(), ["-c:a", "aac", "-b:a", f"{kbps}k"])
+    )
 
 
 _STDERR_LIMIT = 64_000
@@ -143,8 +177,16 @@ def find_ffmpeg() -> str:
     )
 
 
-def find_ffprobe() -> str | None:
-    """Locate a system ffprobe, or None (imageio-ffmpeg does not bundle it)."""
+def find_ffprobe(ffmpeg_path: str | None = None) -> str | None:
+    """Locate ffprobe: next to the FFmpeg in use first, then on PATH, else None.
+
+    imageio-ffmpeg bundles no ffprobe; probing then reads FFmpeg's own output.
+    """
+    if ffmpeg_path is not None:
+        ffmpeg = Path(ffmpeg_path)
+        sibling = ffmpeg.with_name("ffprobe.exe" if ffmpeg.suffix.lower() == ".exe" else "ffprobe")
+        if sibling.is_file():
+            return str(sibling)
     return shutil.which("ffprobe")
 
 
@@ -200,7 +242,7 @@ class FFmpegRunner:
     @property
     def ffprobe_path(self) -> str | None:
         if not self._ffprobe_resolved:
-            self._ffprobe_path = find_ffprobe()
+            self._ffprobe_path = find_ffprobe(self.ffmpeg_path)
             self._ffprobe_resolved = True
         return self._ffprobe_path
 

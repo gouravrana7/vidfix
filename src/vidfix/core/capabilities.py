@@ -12,6 +12,7 @@ from __future__ import annotations
 from fractions import Fraction
 from pathlib import Path
 
+from vidfix.core.duration import Resolution
 from vidfix.exceptions import InvalidSpecError
 
 CONTAINER_ALLOWED_CODECS: dict[str, frozenset[str]] = {
@@ -22,7 +23,7 @@ CONTAINER_ALLOWED_CODECS: dict[str, frozenset[str]] = {
     ".webm": frozenset({"vp9"}),
     ".avi": frozenset({"h264", "h265", "vp9", "prores", "mpeg2", "theora"}),
     ".ts": frozenset({"h264", "h265", "mpeg2"}),
-    ".mxf": frozenset({"prores", "mpeg2"}),
+    ".mxf": frozenset({"prores", "mpeg2", "xdcam"}),
     ".mpg": frozenset({"mpeg2"}),
     ".mpeg": frozenset({"mpeg2"}),
     ".ogv": frozenset({"theora"}),
@@ -32,13 +33,29 @@ CONTAINER_ALLOWED_CODECS: dict[str, frozenset[str]] = {
 }
 
 CONTAINER_MAX_CHANNELS: dict[str, int] = {
-    ".mpg": 6,
-    ".mpeg": 6,
+    ".mpg": 2,
+    ".mpeg": 2,
     ".mp3": 2,
+    ".aac": 6,
 }
 
 _MXF_FPS = frozenset({23.976, 24.0, 25.0, 29.97, 30.0, 48.0, 50.0, 59.94, 60.0})
 CONTAINER_FPS: dict[str, frozenset[float]] = {".mxf": _MXF_FPS}
+
+XDCAM_SIZES = frozenset({Resolution(1920, 1080), Resolution(1280, 720)})
+
+XDCAM_FPS: dict[int, frozenset[Fraction]] = {
+    1080: frozenset({Fraction(24000, 1001), Fraction(25), Fraction(30000, 1001)}),
+    720: frozenset({Fraction(50), Fraction(60000, 1001)}),
+}
+
+INTERLACED_FPS = frozenset({Fraction(25), Fraction(30000, 1001)})
+
+INTERLACED_CODECS: dict[str, frozenset[str]] = {
+    "h264": frozenset({".mp4", ".mov", ".ts", ".avi"}),
+    "mpeg2": frozenset({".mxf", ".mpg", ".mpeg", ".ts"}),
+    "xdcam": frozenset({".mxf"}),
+}
 
 CONTAINER_MAX_AUDIO_STREAMS: dict[str, int] = {
     ".flv": 1,
@@ -125,4 +142,40 @@ def validate_channels(channels: int, output: str) -> None:
     if cap is not None and channels > cap:
         raise InvalidSpecError(
             f"{_ext(output)} audio holds at most {cap} channels; you asked for {channels}."
+        )
+
+
+def validate_xdcam(res: Resolution, fps: Fraction | None = None) -> None:
+    """XDCAM HD422 is 1920x1080 or 1280x720, each at its own set of frame rates."""
+    if res not in XDCAM_SIZES:
+        raise InvalidSpecError(
+            f"XDCAM HD422 is 1920x1080 or 1280x720, not {res}; add --res 1080p or --res 720p."
+        )
+    rates = XDCAM_FPS[res.height]
+    if fps is not None and fps not in rates:
+        allowed = ", ".join(f"{float(rate):.5g}" for rate in sorted(rates))
+        raise InvalidSpecError(
+            f"XDCAM HD422 {res.height} lines runs at {allowed} fps, not {float(fps):.5g}."
+        )
+
+
+def validate_interlaced(
+    codec: str, output: str, res: Resolution | None = None, fps: Fraction | None = None
+) -> None:
+    """Reject interlaced output where the field order would not read back correctly,
+    720-line video (broadcast defines it as progressive only), and frame rates other
+    than 25 (1080i50) and 29.97 (1080i59.94)."""
+    if _ext(output) not in INTERLACED_CODECS.get(codec, frozenset()):
+        raise InvalidSpecError(
+            f"Interlaced {codec} in {_ext(output)} is not supported; use h264 in mp4/mov/ts/avi, "
+            "mpeg2 in mxf/mpg/ts, or xdcam in mxf (or --progressive for whole frames)."
+        )
+    if res is not None and res.height == 720:
+        raise InvalidSpecError(
+            "720-line video is progressive only (720p); use 1080 lines for interlaced (1080i)."
+        )
+    if fps is not None and fps not in INTERLACED_FPS:
+        raise InvalidSpecError(
+            f"Interlaced video runs at 25 fps (1080i50) or 29.97 fps (1080i59.94), "
+            f"not {float(fps):.5g}; use --fps 25 or --fps 29.97 (or --progressive)."
         )

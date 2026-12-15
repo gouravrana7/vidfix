@@ -97,6 +97,90 @@ class TestParseFfprobeJson:
         assert info.fps == "30000/1001"
 
 
+class TestTimecode:
+    def test_json_without_timecode(self) -> None:
+        assert parse_ffprobe_json(FFPROBE_JSON, "clip.mp4").timecode is None
+
+    def test_json_format_tag_any_case(self) -> None:
+        payload = FFPROBE_JSON.replace(
+            '"bit_rate": "1200000"', '"bit_rate": "1200000", "tags": {"TIMECODE": "01:00:00;00"}'
+        )
+        assert parse_ffprobe_json(payload, "clip.mkv").timecode == "01:00:00;00"
+
+    def test_json_stream_tag(self) -> None:
+        payload = FFPROBE_JSON.replace(
+            '"pix_fmt": "yuv420p",', '"pix_fmt": "yuv420p", "tags": {"timecode": "10:00:00:00"},'
+        )
+        assert parse_ffprobe_json(payload, "clip.mov").timecode == "10:00:00:00"
+
+    def test_banner(self) -> None:
+        banner = FFMPEG_BANNER.replace(
+            "    major_brand     : isom\n",
+            "    major_brand     : isom\n    timecode        : 01:00:00;00\n",
+        )
+        assert parse_ffmpeg_banner(banner, "clip.mp4").timecode == "01:00:00;00"
+        assert parse_ffmpeg_banner(FFMPEG_BANNER, "clip.mp4").timecode is None
+
+
+SWAPPED_BANNER = """\
+Input #0, matroska,webm, from 'i.mkv':
+  Duration: 00:00:02.00, start: 0.000000, bitrate: N/A
+  Stream #0:0: Video: h264 (High), yuv420p(tv, bt470bg/unknown/unknown, top coded first \
+(swapped)), 1920x1080 [SAR 1:1 DAR 16:9], 29.97 fps, 29.97 tbr, 1k tbn
+"""
+
+
+class TestFieldOrder:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("progressive", "progressive"),
+            ("tt", "tff"),
+            ("tb", "tff"),
+            ("bb", "bff"),
+            ("bt", "bff"),
+            ("unknown", None),
+        ],
+    )
+    def test_json(self, raw: str, expected: str | None) -> None:
+        payload = FFPROBE_JSON.replace(
+            '"pix_fmt": "yuv420p",', f'"pix_fmt": "yuv420p", "field_order": "{raw}",'
+        )
+        assert parse_ffprobe_json(payload, "clip.mp4").field_order == expected
+
+    def test_json_missing(self) -> None:
+        assert parse_ffprobe_json(FFPROBE_JSON, "clip.mp4").field_order is None
+
+    @pytest.mark.parametrize("codec", ["theora", "vp8", "vp9", "av1"])
+    def test_progressive_only_codecs(self, codec: str) -> None:
+        payload = FFPROBE_JSON.replace('"codec_name": "h264"', f'"codec_name": "{codec}"', 1)
+        assert parse_ffprobe_json(payload, "clip.ogv").field_order == "progressive"
+        banner = FFMPEG_BANNER.replace("Video: h264", f"Video: {codec}").replace(
+            "yuv420p(progressive)", "yuv420p"
+        )
+        assert parse_ffmpeg_banner(banner, "clip.ogv").field_order == "progressive"
+
+    @pytest.mark.parametrize(
+        ("qualifier", "expected"),
+        [
+            ("progressive", "progressive"),
+            ("tv, bt709, top first", "tff"),
+            ("tv, bt709, bottom first", "bff"),
+            ("tv, bt709, bottom coded first (swapped)", "bff"),
+            ("tv, bt709", None),
+        ],
+    )
+    def test_banner(self, qualifier: str, expected: str | None) -> None:
+        banner = FFMPEG_BANNER.replace("yuv420p(progressive)", f"yuv420p({qualifier})")
+        assert parse_ffmpeg_banner(banner, "clip.mp4").field_order == expected
+
+    def test_banner_nested_parentheses_keep_the_video(self) -> None:
+        info = parse_ffmpeg_banner(SWAPPED_BANNER, "i.mkv")
+        assert (info.video_codec, info.pix_fmt, info.resolution) == ("h264", "yuv420p", "1920x1080")
+        assert info.fps == "30000/1001"
+        assert info.field_order == "tff"
+
+
 class TestParseFfmpegBanner:
     def test_full_parse(self) -> None:
         info = parse_ffmpeg_banner(FFMPEG_BANNER, "clip.mp4")
@@ -346,3 +430,95 @@ class TestProbeCrash:
         runner = FFmpegRunner(ffmpeg_path="/fake/ffmpeg", ffprobe_path=None)
         with pytest.raises(ProbeError, match="crashed while opening it"):
             probe(media, runner=runner)
+
+
+JSON_FIELD_ORDERS = {
+    "progressive": "progressive",
+    "tt": "tff",
+    "tb": "tff",
+    "bb": "bff",
+    "bt": "bff",
+    "unknown": None,
+    None: None,
+}
+BANNER_FIELD_ORDERS = {
+    "tv, progressive": "progressive",
+    "tv, top first": "tff",
+    "tv, top coded first (swapped)": "tff",
+    "tv, bottom first": "bff",
+    "tv, bottom coded first (swapped)": "bff",
+    "tv": None,
+    None: None,
+}
+PROGRESSIVE_ONLY = {"theora", "vp8", "vp9", "av1"}
+
+
+class TestFieldOrderMatrix:
+    @pytest.mark.parametrize("codec", ["h264", "mpeg2video", "theora", "vp8", "vp9", "av1"])
+    @pytest.mark.parametrize("raw", list(JSON_FIELD_ORDERS))
+    def test_json(self, raw: str | None, codec: str) -> None:
+        payload = FFPROBE_JSON.replace('"codec_name": "h264"', f'"codec_name": "{codec}"', 1)
+        if raw is not None:
+            payload = payload.replace(
+                '"pix_fmt": "yuv420p",', f'"pix_fmt": "yuv420p", "field_order": "{raw}",'
+            )
+        expected = JSON_FIELD_ORDERS[raw] or ("progressive" if codec in PROGRESSIVE_ONLY else None)
+        assert parse_ffprobe_json(payload, "clip").field_order == expected
+
+    @pytest.mark.parametrize("codec", ["h264", "mpeg2video", "theora", "vp8", "vp9", "av1"])
+    @pytest.mark.parametrize("qualifier", list(BANNER_FIELD_ORDERS))
+    def test_banner(self, qualifier: str | None, codec: str) -> None:
+        pix = f"yuv420p({qualifier})" if qualifier else "yuv420p"
+        banner = FFMPEG_BANNER.replace("Video: h264", f"Video: {codec}").replace(
+            "yuv420p(progressive)", pix
+        )
+        info = parse_ffmpeg_banner(banner, "clip")
+        expected = BANNER_FIELD_ORDERS[qualifier] or (
+            "progressive" if codec in PROGRESSIVE_ONLY else None
+        )
+        assert (info.video_codec, info.field_order) == (codec, expected)
+
+
+class TestBannerPrintedRate:
+    def test_2398_reads_as_exact_23976(self) -> None:
+        banner = FFMPEG_BANNER.replace("29.97 fps, 29.97 tbr", "23.98 fps, 23.98 tbr")
+        assert parse_ffmpeg_banner(banner, "clip.mxf").fps == "24000/1001"
+
+
+def _banner_with(qualifier: str) -> str:
+    return FFMPEG_BANNER.replace("yuv420p(progressive)", f"yuv420p({qualifier})")
+
+
+class TestColor:
+    @pytest.mark.parametrize(
+        ("qualifier", "color", "color_range"),
+        [("tv, bt709, progressive", "bt709/bt709/bt709", "tv"),
+         ("tv, bt709, top first", "bt709/bt709/bt709", "tv"),
+         ("tv, bt470bg/unknown/unknown, progressive", "bt470bg/unknown/unknown", "tv"),
+         ("pc, smpte170m, progressive", "smpte170m/smpte170m/smpte170m", "pc"),
+         ("tv, bt2020nc/bt2020/smpte2084, progressive", "bt2020nc/bt2020/smpte2084", "tv"),
+         ("tv, progressive", "unknown/unknown/unknown", "tv"),
+         ("bt709", "bt709/bt709/bt709", None),
+         ("progressive", "unknown/unknown/unknown", None),
+         ("tv, bt709, top coded first (swapped)", "bt709/bt709/bt709", "tv")],
+    )  # fmt: skip
+    def test_banner(self, qualifier: str, color: str, color_range: str | None) -> None:
+        info = parse_ffmpeg_banner(_banner_with(qualifier), "clip.mp4")
+        assert (info.color, info.color_range) == (color, color_range)
+
+    def test_banner_field_order_still_read(self) -> None:
+        info = parse_ffmpeg_banner(_banner_with("tv, bt709, top first"), "clip.mp4")
+        assert info.field_order == "tff"
+
+    def test_ffprobe_json(self) -> None:
+        payload = FFPROBE_JSON.replace(
+            '"pix_fmt": "yuv420p",',
+            '"pix_fmt": "yuv420p", "color_range": "tv", "color_space": "bt709", '
+            '"color_primaries": "bt709", "color_transfer": "bt709",',
+        )
+        info = parse_ffprobe_json(payload, "clip.mp4")
+        assert (info.color, info.color_range) == ("bt709/bt709/bt709", "tv")
+
+    def test_ffprobe_json_untagged(self) -> None:
+        info = parse_ffprobe_json(FFPROBE_JSON, "clip.mp4")
+        assert (info.color, info.color_range) == ("unknown/unknown/unknown", None)

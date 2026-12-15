@@ -5,6 +5,110 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-14
+
+### What's new
+
+- **Broadcast-ready test media.** Generated tone and silence are now 48 kHz,
+  the video standard (was 44.1 kHz).
+- **Start timecode in the file, not only on the picture.** `--start-tc
+  01:00:00;00` on `generate` and `convert` stores the file's start timecode
+  (mp4, mov, mxf, mkv, webm, avi, flv, wmv, ogv); `--timecode` burn-in starts
+  from the same value. Bad values (frame 30 at 29.97, `;` at 25 fps, a
+  drop-frame label that does not exist) are stopped before anything is written.
+- **Interlaced output.** `--interlaced` writes top-field-first video, e.g.
+  1080i50 or 1080i59.94, where the format can carry it (h264 in mp4/mov/ts/avi,
+  mpeg2 in mxf/mpg/ts), at 25 or 29.97 fps only. `--progressive` keeps whole
+  frames even when the preset is interlaced (the wizard asks too).
+- **XDCAM HD422.** New codec `xdcam` for `.mxf`: 4:2:2, 50 Mb/s constant rate,
+  closed GOP, at 1920x1080 (23.976, 25, 29.97 fps) or 1280x720 (50, 59.94
+  fps); other sizes and rates are stopped up front. Presets `xdcam-1080i50` and
+  `xdcam-1080i5994`; `broadcast-1080i` is now really interlaced. MXF audio is
+  24-bit.
+- **`verify` checks sound and scan too:** `--channels`, `--sample-rate`,
+  `--audio-tracks`, `--pix-fmt`, `--field-order`, `--start-tc`. `--codec xdcam`
+  passes only for 4:2:2 MPEG-2, not any MPEG-2 file.
+- `info` shows the start timecode and the scan (progressive / interlaced).
+- The wizard offers these as "Broadcast extras", and `xdcam` where the format and
+  size allow it.
+- **Line-up tone and slate.** The generated tone is now a 1 kHz line-up tone
+  at -18 dBFS on every channel; `--tone-level` on `generate` and `convert` sets
+  it (-60 to 0, e.g. -18 EBU, -20 SMPTE). `generate --slate` starts a video with
+  a 2-second black card showing the name, date, start timecode, size, rate and
+  scan.
+- **`verify` checks loudness and color:** `--loudness -23` measures overall
+  loudness (LUFS, within `--loudness-tolerance`, default 1 LU; a file with no
+  audio fails, silence reads -inf), `--color bt709|smpte170m` and `--range
+  tv|pc` check the color standard and range.
+- **Every video is tagged with its color standard.** Re-encoded video from
+  `generate` and `convert` is written as HD color (BT.709) at 720p and up and
+  SD color (SMPTE 170M) below, broadcast range, in every format except `.ogv`
+  (which cannot carry the tags); wide-color and HDR sources (BT.2020, PQ, HLG,
+  P3) keep their own tags in `convert`. `info` shows a "color standard" row. `verify
+  --color smpte170m` also accepts the BT.601 tags MXF writes.
+- **Countdown leader.** `generate --countdown 10` (3-30 s) starts with a black
+  card counting down once a second, a short 1 kHz pip each second, a one-frame
+  "2" with the last pip (2-pop), then black until the program starts. Audio
+  files get the pips only; not with `--slate`, not for pictures.
+- **Separate mono tracks.** `generate --mono-tracks 8` writes 8 mono audio
+  tracks (1-16) instead of one multichannel track, as broadcast MXF expects;
+  `--tone-level` applies to every track. `.mpg` holds at most 8, and wav, mp3,
+  flac and aac hold 1.
+- **`verify` checks delivery problems:** `--true-peak -1` fails if the loudest
+  instant on any audio track is above the limit (dBTP; -1 EBU R128, -2 ATSC
+  A/85; a track that can't be read is named in the row, not counted;
+  `--loudness` reads the first track); `--no-black`, `--no-freeze` and
+  `--no-silence` fail on black picture (0.5 s+), frozen picture (2 s+) or
+  silence (1 s+, on any audio track) and list where (`2 found: 1.0-2.0s,
+  7.0-8.0s`, or `track 3: 0.0-3.0s` when there are several tracks); `--legal` checks picture levels stay in the broadcast range
+  (brightness 16-235, color 16-240; 10-bit 64-940 / 64-960; like EBU R103, up to 1% of a frame's pixels may stray, so test-bar black strips and edge overshoot pass).
+- The wizard's "Broadcast extras" also asks for a slate, tone level, countdown
+  and mono tracks, the audio-only flow asks for tone level, and `verify` offers
+  "Broadcast checks" (loudness, true peak, color standard, range, black, frozen
+  or silent stretches, legal levels).
+
+### Changed
+
+- Generated tone and silence are 48 kHz instead of 44.1 kHz.
+- The generated tone is a 1 kHz line-up tone at -18 dBFS on every channel,
+  instead of 440 Hz in one channel copied to the others.
+- Every re-encoded video is tagged with its color standard (broadcast range):
+  HD (BT.709) at 720p and up, SD (SMPTE 170M) below, from both `generate` and
+  `convert` (`convert` used to only keep or lose the source's tag); `.ogv`
+  cannot carry these tags, so it stays untagged, and wide-color or HDR sources
+  keep their own tags.
+- AAC audio bitrate scales with the channel count (64 kb/s per channel, at
+  least 128 kb/s) in `generate`, `convert`, `attach` and `format`, so 5.1 is
+  384 kb/s and its tone levels stay accurate.
+- `.wav` files from `generate` and `format` are 24-bit, so a 1 kHz tone file
+  always reads back as audio.
+- `.mxf` audio is now 24-bit (`pcm_s24le`) for every MXF file, not only XDCAM.
+- `.mpg`/`.mpeg` audio is MPEG Layer II (stereo at most) instead of AC-3; see
+  Fixed below.
+- The `broadcast-1080i` preset is now really interlaced, so it only works where
+  interlaced video can be written (mp4, mov, ts, avi, mxf, mpg); `--preset
+  broadcast-1080i -o x.mkv` now stops with a clear message (add `--progressive`
+  to keep the preset with whole frames).
+- The wizard only offers presets that can make the chosen file.
+
+### Fixed
+
+- `info`/`verify` lost the video stream (showed no video, 0x0) for some
+  interlaced files when no separate probe tool was installed.
+- `generate -o x.aac --audio-layout 7.1` failed with a raw error; a plain `.aac`
+  file holds at most 6 channels, so 7.1 is now stopped up front (and not offered
+  in the wizard).
+- A file name or text with square brackets (such as `clip[1].mp4`) lost the
+  brackets in messages, tables and the wizard; it now prints as typed.
+- `.mpg`/`.mpeg` files longer than a few seconds had audio with a dropped,
+  repeated frame (a timestamp written twice), which players can hear as a
+  click. Their audio is now MPEG Layer II (`mp2`), which these files carry
+  cleanly at any length. Layer II holds at most 2 channels, so 5.1 and 7.1 are
+  no longer written into `.mpg`: `generate`/`attach` stop with a clear message,
+  `convert`/`format` mix a surround source down to stereo (as for `.mp3`), and
+  `--mono-tracks` still writes up to 8 separate tracks. For surround in an
+  MPEG-2 file, use `.ts` or `.mxf`.
+
 ## [0.4.3] - 2026-11-30
 
 ### What's new

@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import shutil
+from fractions import Fraction
+from pathlib import Path
+
 import pytest
 
 from vidfix.core.ffmpeg import (
     BASE_FLAGS,
+    CODEC_PROBE_NAMES,
     FFmpegRunner,
     ProgressEvent,
     audio_codec_args,
     default_codec_for,
+    find_ffprobe,
+    interlaced_args,
     parse_progress_line,
     progress_events,
     video_codec_args,
+    xdcam_gop,
 )
 from vidfix.exceptions import ConversionError, InvalidSpecError, stderr_tail
 
@@ -62,8 +70,8 @@ class TestAudioCodecArgs:
             ("out.mp4", "aac"),
             ("out.webm", "libopus"),
             ("out.ogv", "libvorbis"),
-            ("out.mpg", "ac3"),
-            ("out.mxf", "pcm_s16le"),
+            ("out.mpg", "mp2"),
+            ("out.mxf", "pcm_s24le"),
         ],
     )
     def test_container_picks_audio(self, output: str, encoder: str) -> None:
@@ -72,6 +80,47 @@ class TestAudioCodecArgs:
     def test_mxf_forces_48k(self) -> None:
         args = audio_codec_args("out.mxf")
         assert args[args.index("-ar") + 1] == "48000"
+
+
+class TestBroadcastVideoArgs:
+    def test_xdcam_hd422_profile(self) -> None:
+        args = video_codec_args("xdcam", "out.mxf")
+        pairs = dict(zip(args[::2], args[1::2], strict=True))
+        assert pairs["-c:v"] == "mpeg2video"
+        assert pairs["-pix_fmt"] == "yuv422p"
+        assert (pairs["-profile:v"], pairs["-level:v"]) == ("0", "2")
+        assert pairs["-b:v"] == pairs["-minrate"] == pairs["-maxrate"] == "50M"
+        assert (pairs["-g"], pairs["-bf"], pairs["-flags"]) == ("12", "2", "+cgop")
+
+    @pytest.mark.parametrize(
+        ("fps", "gop"),
+        [
+            (Fraction(25), "12"),
+            (Fraction(50), "12"),
+            (Fraction(30000, 1001), "15"),
+            (Fraction(60000, 1001), "15"),
+            (Fraction(24000, 1001), "15"),
+        ],
+    )
+    def test_xdcam_gop_follows_rate(self, fps: Fraction, gop: str) -> None:
+        base = video_codec_args("xdcam", "out.mxf")
+        args = xdcam_gop(base, fps)
+        assert args[args.index("-g") + 1] == gop
+        assert base[base.index("-g") + 1] == "12"
+
+    def test_xdcam_probe_name(self) -> None:
+        assert CODEC_PROBE_NAMES["xdcam"] == "mpeg2video"
+
+    def test_interlaced_joins_existing_flags(self) -> None:
+        args = interlaced_args(video_codec_args("xdcam", "out.mxf"))
+        assert args[args.index("-flags") + 1] == "+cgop+ildct+ilme"
+        assert args.count("-flags") == 1
+
+    def test_interlaced_adds_flags(self) -> None:
+        base = video_codec_args("h264", "out.mp4")
+        args = interlaced_args(base)
+        assert args[-2:] == ["-flags", "+ildct+ilme"]
+        assert "-flags" not in base
 
 
 class TestParseProgressLine:
@@ -151,6 +200,33 @@ class TestRunnerDiscovery:
         assert runner.ffmpeg_path == "/a/ffmpeg"
         assert runner.ffprobe_path == "/a/ffprobe"
 
+    @pytest.mark.parametrize("suffix", ["", ".exe"])
+    def test_ffprobe_next_to_ffmpeg_wins(self, tmp_path: Path, suffix: str) -> None:
+        ffmpeg = tmp_path / f"ffmpeg{suffix}"
+        ffprobe = tmp_path / f"ffprobe{suffix}"
+        ffmpeg.touch()
+        ffprobe.touch()
+        assert find_ffprobe(str(ffmpeg)) == str(ffprobe)
+        assert FFmpegRunner(ffmpeg_path=str(ffmpeg)).ffprobe_path == str(ffprobe)
+
+    def test_ffprobe_falls_back_to_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+        assert find_ffprobe(str(tmp_path / "ffmpeg")) == "/usr/bin/ffprobe"
+        assert find_ffprobe() == "/usr/bin/ffprobe"
+
+    @pytest.mark.parametrize(
+        ("ffmpeg_name", "ffprobe_name"),
+        [("ffmpeg-macos-aarch64-v9.0", "ffprobe"), ("ffmpeg-win-x86_64-v7.1.EXE", "ffprobe.exe")],
+    )
+    def test_ffprobe_beside_versioned_ffmpeg(
+        self, tmp_path: Path, ffmpeg_name: str, ffprobe_name: str
+    ) -> None:
+        (tmp_path / ffmpeg_name).touch()
+        (tmp_path / ffprobe_name).touch()
+        assert find_ffprobe(str(tmp_path / ffmpeg_name)) == str(tmp_path / ffprobe_name)
+
     def test_run_missing_binary_raises(self) -> None:
         runner = FFmpegRunner(ffmpeg_path="/definitely/not/here/ffmpeg")
         with pytest.raises(Exception) as excinfo:
@@ -204,3 +280,44 @@ class TestRunFailure:
         with pytest.raises(ConversionError) as excinfo:
             runner.run(["-i", "nope"])
         assert "boom" in (excinfo.value.stderr or "")
+
+
+class TestFfprobeBesideFfmpegMatrix:
+    @pytest.mark.parametrize("beside", [True, False])
+    @pytest.mark.parametrize(
+        ("ffmpeg_name", "ffprobe_name"),
+        [
+            ("ffmpeg", "ffprobe"),
+            ("ffmpeg.exe", "ffprobe.exe"),
+            ("ffmpeg.EXE", "ffprobe.exe"),
+            ("ffmpeg-macos-aarch64-v9.0", "ffprobe"),
+            ("ffmpeg-linux-x86_64-v7.0.2", "ffprobe"),
+            ("ffmpeg-win-x86_64-v7.1.exe", "ffprobe.exe"),
+        ],
+    )
+    def test_names(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        ffmpeg_name: str,
+        ffprobe_name: str,
+        beside: bool,
+    ) -> None:
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+        (tmp_path / ffmpeg_name).touch()
+        if beside:
+            (tmp_path / ffprobe_name).touch()
+        found = find_ffprobe(str(tmp_path / ffmpeg_name))
+        assert found == (str(tmp_path / ffprobe_name) if beside else None)
+
+
+class TestAacBitratePerChannel:
+    @pytest.mark.parametrize(
+        ("channels", "kbps"), [(None, "128k"), (1, "128k"), (2, "128k"), (6, "384k"), (8, "512k")]
+    )
+    def test_aac_scales(self, channels: int | None, kbps: str) -> None:
+        assert audio_codec_args("o.mp4", channels) == ["-c:a", "aac", "-b:a", kbps]
+
+    @pytest.mark.parametrize("output", ["o.webm", "o.ogv", "o.mpg", "o.mxf"])
+    def test_other_codecs_unchanged(self, output: str) -> None:
+        assert audio_codec_args(output, 6) == audio_codec_args(output)

@@ -117,6 +117,36 @@ class TestUserPresets:
             presets.load_presets()
 
 
+class TestInterlacedPresets:
+    @pytest.mark.parametrize(
+        ("name", "fps", "codec"),
+        [
+            ("broadcast-1080i", "25", None),
+            ("xdcam-1080i50", "25", "xdcam"),
+            ("xdcam-1080i5994", "30000/1001", "xdcam"),
+        ],
+    )
+    def test_builtin_1080i(self, name: str, fps: str, codec: str | None) -> None:
+        settings = presets.get_preset(name)
+        assert settings["interlaced"] == "true"
+        assert settings["fps"] == fps
+        assert settings["res"] == "1920x1080"
+        assert settings.get("codec") == codec
+
+    def test_user_bool_kept(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        user_file = tmp_path / "presets.yaml"
+        user_file.write_text("mine:\n  interlaced: false\n")
+        monkeypatch.setattr(presets, "user_presets_path", lambda: user_file)
+        assert presets.get_preset("mine")["interlaced"] == "false"
+
+    def test_non_bool_rejected(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        user_file = tmp_path / "presets.yaml"
+        user_file.write_text("bad:\n  interlaced: maybe\n")
+        monkeypatch.setattr(presets, "user_presets_path", lambda: user_file)
+        with pytest.raises(PresetError, match="interlaced"):
+            presets.load_presets()
+
+
 class TestApplyPreset:
     def test_explicit_flags_win(self) -> None:
         merged = presets.apply_preset("web-720p", fps="60", duration=None, res=None, codec=None)

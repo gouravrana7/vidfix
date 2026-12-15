@@ -150,6 +150,85 @@ class TestGenerateCli:
         assert rec.args[0] == Path(output)
 
 
+class TestStartTimecodeCli:
+    def test_generate_passes_start_tc(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rec = Recorder()
+        monkeypatch.setattr(cli.generate_mod, "generate", rec)
+        args = ["generate", "-o", "o.mov", "--preset", "df30", "--start-tc", "01:00:00:00"]
+        result = runner.invoke(cli.app, args)
+        assert result.exit_code == 0
+        assert rec.kwargs["start_tc"] == "01:00:00:00"
+        assert rec.kwargs["drop_frame"] is None
+
+    def test_generate_bad_start_tc_is_friendly(self, tmp_path: Path) -> None:
+        out = tmp_path / "o.ts"
+        result = runner.invoke(cli.app, ["generate", "-o", str(out), "--start-tc", "01:00:00:00"])
+        assert result.exit_code == 1
+        assert "start timecode" in combined_output(result)
+        assert not out.exists()
+
+    def test_convert_passes_start_tc(
+        self, monkeypatch: pytest.MonkeyPatch, fake_probe: None
+    ) -> None:
+        rec = Recorder(ConvertPlan(args=[], stream_copy=False))
+        monkeypatch.setattr(cli.convert_mod, "convert", rec)
+        args = ["convert", "in.mp4", "-o", "out.mov", "--start-tc", "10:00:00:00"]
+        result = runner.invoke(cli.app, args)
+        assert result.exit_code == 0
+        assert rec.kwargs["start_tc"] == "10:00:00:00"
+
+
+class TestInterlacedCli:
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            ([], False),
+            (["--interlaced"], True),
+            (["--preset", "broadcast-1080i"], True),
+            (["--preset", "xdcam-1080i5994"], True),
+            (["--preset", "pal25"], False),
+            (["--preset", "broadcast-1080i", "--progressive"], False),
+            (["--preset", "pal25", "--interlaced"], True),
+        ],
+    )
+    def test_generate_interlaced_from_flag_or_preset(
+        self, monkeypatch: pytest.MonkeyPatch, extra: list[str], expected: bool
+    ) -> None:
+        rec = Recorder()
+        monkeypatch.setattr(cli.generate_mod, "generate", rec)
+        result = runner.invoke(cli.app, ["generate", "-o", "o.mxf", *extra])
+        assert result.exit_code == 0
+        assert rec.kwargs["interlaced"] is expected
+
+    def test_xdcam_preset_sets_codec_and_size(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rec = Recorder()
+        monkeypatch.setattr(cli.generate_mod, "generate", rec)
+        runner.invoke(cli.app, ["generate", "-o", "o.mxf", "--preset", "xdcam-1080i50"])
+        assert (rec.kwargs["codec"], rec.kwargs["res"], rec.kwargs["fps"]) == (
+            "xdcam",
+            "1920x1080",
+            "25",
+        )
+        assert rec.kwargs["drop_frame"] is False
+
+    def test_convert_interlaced(self, monkeypatch: pytest.MonkeyPatch, fake_probe: None) -> None:
+        rec = Recorder(ConvertPlan(args=[], stream_copy=False))
+        monkeypatch.setattr(cli.convert_mod, "convert", rec)
+        args = ["convert", "in.mp4", "-o", "out.ts", "--interlaced"]
+        assert runner.invoke(cli.app, args).exit_code == 0
+        assert rec.kwargs["interlaced"] is True
+
+    def test_convert_preset_interlaced(
+        self, monkeypatch: pytest.MonkeyPatch, fake_probe: None
+    ) -> None:
+        rec = Recorder(ConvertPlan(args=[], stream_copy=False))
+        monkeypatch.setattr(cli.convert_mod, "convert", rec)
+        args = ["convert", "in.mp4", "-o", "out.mxf", "--preset", "xdcam-1080i50"]
+        assert runner.invoke(cli.app, args).exit_code == 0
+        assert rec.kwargs["interlaced"] is True
+        assert rec.kwargs["codec"] == "xdcam"
+
+
 class TestConvertCli:
     def test_stream_copy(self, monkeypatch: pytest.MonkeyPatch, fake_probe: None) -> None:
         rec = Recorder(ConvertPlan(args=[], stream_copy=True, warnings=["lossy trim"]))
@@ -321,6 +400,39 @@ class TestVerifyCli:
         assert result.exit_code == 1
         assert "probe failed" in combined_output(result)
 
+    def test_audio_picture_and_timecode_specs_reach_core(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rec = Recorder(self._result(True))
+        monkeypatch.setattr(cli.verify_mod, "verify", rec)
+        args = ["verify", "f.mxf", "--channels", "2", "--sample-rate", "48000"]
+        args += ["--audio-tracks", "4", "--pix-fmt", "yuv422p", "--start-tc", "01:00:00;00"]
+        result = runner.invoke(cli.app, args)
+        assert result.exit_code == 0
+        assert rec.kwargs["channels"] == 2
+        assert rec.kwargs["sample_rate"] == 48000
+        assert rec.kwargs["audio_tracks"] == 4
+        assert rec.kwargs["pix_fmt"] == "yuv422p"
+        assert rec.kwargs["start_tc"] == "01:00:00;00"
+
+    @pytest.mark.parametrize(
+        "spec", [["--channels", "2"], ["--sample-rate", "48000"], ["--audio-tracks", "0"]]
+    )
+    def test_any_single_new_spec_is_enough(
+        self, monkeypatch: pytest.MonkeyPatch, spec: list[str]
+    ) -> None:
+        monkeypatch.setattr(cli.verify_mod, "verify", Recorder(self._result(True)))
+        assert runner.invoke(cli.app, ["verify", "f.mp4", *spec]).exit_code == 0
+
+    def test_field_order_reaches_core(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rec = Recorder(self._result(True))
+        monkeypatch.setattr(cli.verify_mod, "verify", rec)
+        assert runner.invoke(cli.app, ["verify", "f.mxf", "--field-order", "tff"]).exit_code == 0
+        assert rec.kwargs["field_order"] == "tff"
+
+    def test_zero_channels_rejected(self) -> None:
+        assert runner.invoke(cli.app, ["verify", "f.mp4", "--channels", "0"]).exit_code == 2
+
     def test_nothing_to_verify(self) -> None:
         result = runner.invoke(cli.app, ["verify", "f.mp4"])
         assert result.exit_code == 1
@@ -328,6 +440,26 @@ class TestVerifyCli:
 
 
 class TestInfoCli:
+    @pytest.mark.parametrize(
+        ("field_order", "shown"),
+        [
+            ("tff", "interlaced (top field first)"),
+            ("bff", "interlaced (bottom field first)"),
+            ("progressive", "progressive (whole frames)"),
+        ],
+    )
+    def test_scan_row(self, monkeypatch: pytest.MonkeyPatch, field_order: str, shown: str) -> None:
+        info = INFO.model_copy(update={"field_order": field_order})
+        monkeypatch.setattr(cli.probe_mod, "probe", lambda _: info)
+        assert shown in runner.invoke(cli.app, ["info", "in.mp4"]).output
+
+    def test_start_timecode_row(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        info = INFO.model_copy(update={"timecode": "01:00:00;00"})
+        monkeypatch.setattr(cli.probe_mod, "probe", lambda _: info)
+        result = runner.invoke(cli.app, ["info", "in.mp4"])
+        assert "start timecode" in result.output
+        assert "01:00:00;00" in result.output
+
     def test_table(self, fake_probe: None) -> None:
         result = runner.invoke(cli.app, ["info", "in.mp4"])
         assert result.exit_code == 0
@@ -337,6 +469,8 @@ class TestInfoCli:
         assert "normal quality (44100 Hz)" in result.output
         assert "container" not in result.output
         assert "2ch" not in result.output
+        assert "start timecode" not in result.output
+        assert "scan" not in result.output
 
     def test_table_friendly_long_duration_and_layout(self, monkeypatch: pytest.MonkeyPatch) -> None:
         info = INFO.model_copy(
@@ -503,3 +637,109 @@ class TestPresetListErrorCli:
         result = runner.invoke(cli.app, ["preset", "list"])
         assert result.exit_code == 1
         assert "bad user presets.yaml" in combined_output(result)
+
+
+class TestInterlacedFlagMatrix:
+    @pytest.mark.parametrize("preset", [None, "broadcast-1080i", "pal25"])
+    @pytest.mark.parametrize("flag", [None, "--interlaced", "--progressive"])
+    @pytest.mark.parametrize("command", ["generate", "convert"])
+    def test_explicit_flag_beats_preset(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        fake_probe: None,
+        command: str,
+        flag: str | None,
+        preset: str | None,
+    ) -> None:
+        if command == "generate":
+            rec = Recorder()
+            monkeypatch.setattr(cli.generate_mod, "generate", rec)
+            args = ["generate", "-o", "o.mp4"]
+        else:
+            rec = Recorder(ConvertPlan(args=[], stream_copy=False))
+            monkeypatch.setattr(cli.convert_mod, "convert", rec)
+            args = ["convert", "in.mp4", "-o", "o.mp4"]
+        args += [*(["--preset", preset] if preset else []), *([flag] if flag else [])]
+        assert runner.invoke(cli.app, args).exit_code == 0
+        expected = {"--interlaced": True, "--progressive": False}.get(
+            flag or "", preset == "broadcast-1080i"
+        )
+        assert rec.kwargs["interlaced"] is expected
+
+
+class TestBroadcastQcCli:
+    @staticmethod
+    def _ok() -> VerifyResult:
+        check = PropertyCheck(name="loudness", expected="-23", actual="-23", passed=True)
+        return VerifyResult(path="f.mp4", passed=True, checks=[check])
+
+    @pytest.mark.parametrize(
+        ("args", "key", "value"),
+        [(["--loudness", "-23"], "loudness", -23.0),
+         (["--loudness", "-24", "--loudness-tolerance", "2"], "loudness_tolerance", 2.0),
+         (["--color", "bt709"], "color", "bt709"),
+         (["--range", "tv"], "color_range", "tv")],
+    )  # fmt: skip
+    def test_verify_specs_reach_core(
+        self, monkeypatch: pytest.MonkeyPatch, args: list[str], key: str, value: object
+    ) -> None:
+        rec = Recorder(self._ok())
+        monkeypatch.setattr(cli.verify_mod, "verify", rec)
+        assert runner.invoke(cli.app, ["verify", "f.mp4", *args]).exit_code == 0
+        assert rec.kwargs[key] == value
+
+    def test_nothing_to_verify_names_new_specs(self) -> None:
+        out = combined_output(runner.invoke(cli.app, ["verify", "f.mp4"]))
+        assert "--loudness/--color/--range" in out
+
+    @pytest.mark.parametrize(
+        ("args", "tone_level", "slate"),
+        [([], None, False), (["--tone-level", "-20"], -20.0, False), (["--slate"], None, True),
+         (["--slate", "--tone-level", "-18"], -18.0, True)],
+    )  # fmt: skip
+    def test_generate_passes_tone_and_slate(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        args: list[str],
+        tone_level: float | None,
+        slate: bool,
+    ) -> None:
+        rec = Recorder()
+        monkeypatch.setattr(cli.generate_mod, "generate", rec)
+        assert runner.invoke(cli.app, ["generate", "-o", "o.mp4", *args]).exit_code == 0
+        assert (rec.kwargs["tone_level"], rec.kwargs["slate"]) == (tone_level, slate)
+
+    def test_convert_passes_tone_level(
+        self, monkeypatch: pytest.MonkeyPatch, fake_probe: None
+    ) -> None:
+        rec = Recorder(ConvertPlan(args=[], stream_copy=False))
+        monkeypatch.setattr(cli.convert_mod, "convert", rec)
+        result = runner.invoke(
+            cli.app, ["convert", "in.mp4", "-o", "o.mp4", "--audio", "tone", "--tone-level", "-20"]
+        )
+        assert result.exit_code == 0
+        assert rec.kwargs["tone_level"] == -20.0
+
+    @pytest.mark.parametrize(
+        ("update", "shown"),
+        [({"color_space": "bt709", "color_primaries": "bt709", "color_transfer": "bt709",
+           "color_range": "tv"}, "HD standard (bt709/bt709/bt709), broadcast range (tv)"),
+         ({"color_space": "smpte170m", "color_primaries": "smpte170m",
+           "color_transfer": "smpte170m", "color_range": "pc"},
+          "SD standard (smpte170m/smpte170m/smpte170m), full range (pc)"),
+         ({"color_space": "bt470bg"}, "SD standard (PAL) (bt470bg/unknown/unknown)"),
+         ({"color_space": "fcc", "color_range": "tv"}, "fcc/unknown/unknown, broadcast range"),
+         ({"color_range": "tv"}, "not tagged, broadcast range (tv)")],
+    )  # fmt: skip
+    def test_info_color_row(
+        self, monkeypatch: pytest.MonkeyPatch, update: dict[str, str], shown: str
+    ) -> None:
+        info = INFO.model_copy(update=update)
+        monkeypatch.setattr(cli.probe_mod, "probe", lambda _: info)
+        result = runner.invoke(cli.app, ["info", "in.mp4"], terminal_width=200)
+        assert "color standard" in result.output
+        flat = " ".join(result.output.replace("│", " ").split())
+        assert shown in flat
+
+    def test_info_no_color_row_when_untagged(self, fake_probe: None) -> None:
+        assert "color standard" not in runner.invoke(cli.app, ["info", "in.mp4"]).output

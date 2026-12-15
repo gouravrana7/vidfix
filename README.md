@@ -187,16 +187,19 @@ disable). Drop-frame rates are handled as exact rationals
 | `--fps` | Target frame rate: `30`, `59.94`, `30000/1001` | keep source |
 | `--duration` | Target duration: `30s`, `1min`, `1:30`, `90` — trims or extends | keep source |
 | `--res` | Target resolution: `1280x720`, `720p`, `4k` | keep source |
-| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora` | fits the output container |
+| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora`, `xdcam` (broadcast HD422, `.mxf`; 1080 at 23.976/25/29.97, 720 at 50/59.94) | fits the output container |
 | `--preset` | Preset name for defaults (`vidfix preset list`) | — |
 | `--smooth` | Motion-interpolate fps changes (minterpolate) | off |
 | `--extend-mode` | When target duration > source: `freeze` last frame or `loop` | `freeze` |
 | `--stretch` | Stretch to target resolution (no pad bars) | off |
-| `--audio` | Audio track: `keep` source, `tone` (440Hz), `silence`, `none` (drop) — matches `generate` (`--no-audio`/`--audio-tone` still work as aliases) | `keep` |
+| `--audio` | Audio track: `keep` source, `tone` (1 kHz line-up tone), `silence`, `none` (drop) — matches `generate` (`--no-audio`/`--audio-tone` still work as aliases) | `keep` |
+| `--tone-level` | How loud the line-up tone is, in dBFS, `-60` to `0` (`-18` EBU, `-20` SMPTE); needs `--audio tone` | `-18` |
 | `--audio-layout` | Reshape audio channels: `mono`, `stereo`, `5.1`, `7.1`, `left`, `right` | keep source |
 | `--precise` | Force re-encode for frame-accurate trims | off |
 | `--text` + `--position`/`--size`/`--color`/`--start`/`--end` | Burn a caption while converting (same options as `caption`) | — |
 | `--timecode` | Burn in a running timecode | off |
+| `--start-tc` | Start timecode stored in the file (`01:00:00:00`; `;00` = drop-frame); `--timecode` burn-in starts from it | none |
+| `--interlaced` / `--progressive` | Interlaced, top field first, at 25 or 29.97 fps (1080i50 / 1080i59.94); `--progressive` overrides an interlaced preset | progressive |
 
 ### `vidfix generate` — synthetic fixtures from nothing
 
@@ -204,6 +207,10 @@ disable). Drop-frame rates are handled as exact rationals
 vidfix generate -o bars.mp4 --fps 59.94 --duration 30s --res 1080p
 vidfix generate -o count.mp4 --pattern testsrc --timecode    # running timecode overlay
 vidfix generate -o df.mp4 --preset df30 --timecode           # drop-frame HH:MM:SS;FF burn-in
+vidfix generate -o tc.mov --fps 29.97 --start-tc 01:00:00;00 --timecode  # file starts at 01:00:00;00
+vidfix generate -o xdcam.mxf --preset xdcam-1080i50          # XDCAM HD422 1080i50, 4:2:2 50 Mb/s
+vidfix generate -o lineup.mxf --preset xdcam-1080i50 --slate --tone-level -18 --start-tc 10:00:00:00  # slate + line-up tone
+vidfix generate -o lineup.mxf --preset xdcam-1080i50 --countdown 10 --mono-tracks 8 --tone-level -18 --duration 30s  # countdown leader, 8 mono tracks
 vidfix generate -o red.mp4 --pattern solid:red --audio none
 vidfix generate -o surround.mp4 --audio-layout 5.1           # 6-channel audio
 vidfix generate -o tone.wav --duration 3s --audio-layout left  # audio-only file
@@ -211,8 +218,8 @@ vidfix generate -o card.png --res 1080p --text "SCENE 1"     # still test card
 ```
 
 Patterns: `smpte`, `color-bars`, `testsrc`, `gradient`, `solid:COLOR`.
-Audio: 440Hz `tone` (default), `silence`, `none` — any layout from `mono` to
-`7.1`, or `left`/`right` for channel-identification checks.
+Audio: 1 kHz line-up `tone` (default, -18 dBFS on every channel), `silence`, `none` at 48 kHz (the video standard) —
+any layout from `mono` to `7.1`, or `left`/`right` for channel-identification checks.
 
 The output extension picks the media kind: video (`.mp4`, `.mov`, …),
 audio-only (`.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`, `.aac`), or a still picture
@@ -225,10 +232,16 @@ audio-only (`.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`, `.aac`), or a stil
 | `--duration` | Duration: `30s`, `30 seconds`, `1min`, `1:30`, `90` | `5s` |
 | `--res` | Resolution: `1280x720`, `720p`, `4k` | `1280x720` |
 | `--pattern` | Test pattern: `smpte`, `color-bars`, `testsrc`, `gradient`, `solid:COLOR` | `smpte` |
-| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora` | fits the output container |
-| `--audio` | Audio track: `tone` (440Hz), `silence`, `none` | `tone` |
-| `--audio-layout` | Audio channels: `mono`, `stereo`, `5.1`, `7.1`, `left`, `right` | `mono` tone / `stereo` silence |
+| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora`, `xdcam` (broadcast HD422, `.mxf`; 1080 at 23.976/25/29.97, 720 at 50/59.94) | fits the output container |
+| `--audio` | Audio track: `tone` (1 kHz line-up tone), `silence`, `none` | `tone` |
+| `--tone-level` | How loud the line-up tone is, in dBFS, `-60` to `0` (`-18` EBU, `-20` SMPTE); needs `--audio tone` | `-18` |
+| `--audio-layout` | Audio channels: `mono`, `stereo`, `5.1`, `7.1`, `left`, `right` (`.mp3` and `.mpg` hold stereo at most) | `mono` tone / `stereo` silence |
 | `--timecode` | Burn in running timecode (`HH:MM:SS:FF`; drop-frame `;FF` for NTSC) | off |
+| `--start-tc` | Start timecode stored in the file (`10:00:00:00`; `;00` = drop-frame); burn-in starts from it | none |
+| `--interlaced` / `--progressive` | Interlaced, top field first, at 25 or 29.97 fps (h264 in mp4/mov/ts/avi, mpeg2 in mxf/mpg/ts, xdcam); `--progressive` overrides an interlaced preset | progressive |
+| `--slate` | Start with a 2-second black card: name, date, start timecode, size, rate, scan (video only) | off |
+| `--countdown` | Start with a countdown leader, `3` to `30` seconds (e.g. `10`): numbers count down once a second with a short 1 kHz pip, a one-frame "2" with the last pip (2-pop), then black until the program; audio files get the pips only; not with `--slate`, not for pictures | off |
+| `--mono-tracks` | Separate mono audio tracks, `1` to `16` (broadcast MXF uses `8`), instead of one multichannel track; `--tone-level` applies to every track; not with `--audio-layout`; `.mpg` holds at most 8, single-track formats (wav, mp3, flac, aac) hold 1 | one track |
 | `--text` | Burn a caption into the video or picture | — |
 | `--position` | Caption placement: `top`/`center`/`bottom`, optionally `-left`/`-right` (9-point grid) | `bottom` |
 | `--size` / `--color` | Caption font size (`h/12`, pixels) and color (`white`, `yellow`, `#ff0000`) | `h/12` / `white` |
@@ -240,6 +253,9 @@ audio-only (`.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`, `.aac`), or a stil
 ```bash
 vidfix verify out.mp4 --fps 60 --duration 30s --res 1280x720 --codec h264
 vidfix verify out.mp4 --fps 29.97 --json | jq .passed
+vidfix verify out.mxf --codec xdcam --pix-fmt yuv422p --field-order tff --sample-rate 48000 --start-tc 10:00:00:00
+vidfix verify out.mxf --loudness -23 --color bt709 --range tv   # loudness, HD color, broadcast range
+vidfix verify master.mxf --loudness -23 --true-peak -1 --no-black --no-silence --legal   # delivery checks
 ```
 
 Prints a pass/fail table per property; exit code 0/1.
@@ -250,6 +266,17 @@ Prints a pass/fail table per property; exit code 0/1.
 | `--duration` | Expected duration | not checked |
 | `--res` | Expected resolution | not checked |
 | `--codec` | Expected video codec | not checked |
+| `--channels` / `--sample-rate` / `--audio-tracks` | Expected audio channels, sample rate (Hz), number of audio tracks | not checked |
+| `--pix-fmt` | Expected color format (`yuv420p`, `yuv422p`, …) | not checked |
+| `--field-order` | Expected scan: `progressive`, `tff` (top field first), `bff` | not checked |
+| `--start-tc` | Expected start timecode stored in the file | not checked |
+| `--loudness` | Expected overall loudness of the first audio track (LUFS; `-23` EBU R128, `-24` ATSC A/85); no audio fails, silence reads `-inf` | not checked |
+| `--loudness-tolerance` | Allowed loudness deviation (LU) | `1.0` |
+| `--true-peak` | Loudest allowed instant on any audio track (true peak, dBTP; `-1` EBU R128, `-2` ATSC A/85); fails if above; a track that can't be read is named in the row, not counted | not checked |
+| `--no-black` / `--no-freeze` / `--no-silence` | Fail on black picture (0.5 s or more), frozen picture (2 s or more) or silence (1 s or more, on any audio track), listing where (`2 found: 1.0-2.0s, 7.0-8.0s`; `track 3: …` when there are several tracks); no picture counts as all black, no sound as all silent | not checked |
+| `--legal` | Picture levels stay inside the broadcast range (brightness 16-235, color 16-240; 10-bit 64-940 / 64-960; like EBU R103, up to 1% of a frame's pixels may stray, so test-bar black strips and edge overshoot pass) | not checked |
+| `--color` | Expected color standard: `bt709` (HD) or `smpte170m` (SD; also accepts the BT.601 tags MXF writes) | not checked |
+| `--range` | Expected range: `tv` (broadcast, 16-235) or `pc` (full) | not checked |
 | `--fps-tolerance` | Allowed fps deviation | `0.01` |
 | `--duration-tolerance` | Allowed duration deviation in seconds | `0.1` |
 | `--json` | Machine-readable JSON instead of a table | off |
@@ -386,7 +413,9 @@ Built-in broadcast rate family:
 | `film24` | exact 24 | non-drop (`HH:MM:SS:FF`) |
 | `film23976` | 23.976 (24000/1001) | non-drop (`HH:MM:SS:FF`) |
 
-Plus `broadcast-1080i` (25 fps, 1920x1080) and `web-720p` (30 fps, 720p, h264).
+Plus `broadcast-1080i` (1080i50: 25 fps, 1920x1080, interlaced), `xdcam-1080i50` and
+`xdcam-1080i5994` (XDCAM HD422 in `.mxf`: 4:2:2, 50 Mb/s, interlaced), and `web-720p`
+(30 fps, 720p, h264). Presets can set `interlaced: true`.
 With `--timecode`, DF presets burn semicolon drop-frame notation and NDF/PAL/film
 presets colon notation, matching broadcast convention. Aliases (`alias: pal25`)
 work in user presets too. Add your own in `~/.config/vidfix/presets.yaml`;
