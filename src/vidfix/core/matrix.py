@@ -40,7 +40,8 @@ def parse_list(spec: str, what: str) -> list[str]:
     """Split a comma-separated CLI list like '30,60' or '720p,1080p'."""
     items = [item.strip() for item in spec.split(",") if item.strip()]
     if not items:
-        raise InvalidSpecError(f"Empty {what} list; expected e.g. '30,60'.")
+        example = "'720p,1080p'" if what == "resolution" else "'30,60'"
+        raise InvalidSpecError(f"Empty {what} list; expected e.g. {example}.")
     return items
 
 

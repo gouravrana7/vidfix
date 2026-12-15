@@ -102,7 +102,7 @@ class TestGenerateFlowPresetHints:
         spy = Spy(monkeypatch)
         Script(
             monkeypatch,
-            [media_file, "out.mp4", "none", "", "", "", "h264", "keep", "keep", "", False, False],
+            [media_file, "out.mkv", "none", "", "", "", "h264", "keep", "keep", "", False, False],
         )
         interactive.convert_flow()
         for label in ("Target fps", "Target duration", "Target resolution"):
@@ -110,6 +110,18 @@ class TestGenerateFlowPresetHints:
 
 
 class TestConvertFlow:
+    def test_nothing_to_change_asks_again(
+        self, monkeypatch: pytest.MonkeyPatch, media_file: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        keep_all = ["none", "", "", "", "auto", "keep", "keep", "", False, False]
+        Script(
+            monkeypatch,
+            [media_file, "same.mp4", *keep_all, media_file, "new.mkv", *keep_all],
+        )
+        argv = interactive.convert_flow()
+        assert argv == ["convert", media_file, "-o", "new.mkv"]
+        assert "Nothing to change" in capsys.readouterr().out
+
     def test_full_answers(self, monkeypatch: pytest.MonkeyPatch, media_file: str) -> None:
         Script(
             monkeypatch,
@@ -589,9 +601,9 @@ class TestAnswersCheckedAtThePrompt:
     ) -> None:
         monkeypatch.setattr(interactive, "_has_audio", lambda source: False)
         Script(
-            monkeypatch, [media_file, "o.mp4", "none", "", "", "", "auto", "keep", "", False, False]
+            monkeypatch, [media_file, "o.mkv", "none", "", "", "", "auto", "keep", "", False, False]
         )
-        assert interactive.convert_flow() == ["convert", media_file, "-o", "o.mp4"]
+        assert interactive.convert_flow() == ["convert", media_file, "-o", "o.mkv"]
 
     def test_has_audio_unreadable_assumes_yes(self, media_file: str) -> None:
         assert interactive._has_audio(media_file) is True
@@ -930,7 +942,7 @@ class TestEveryOptionAsked:
         spy = Spy(monkeypatch)
         Script(
             monkeypatch,
-            [media_file, "out.mp4", "none", "", "", "", "auto", "keep", "keep", "", "", ""],
+            [media_file, "out.mkv", "none", "", "", "", "auto", "keep", "keep", "", "", ""],
         )
         interactive.convert_flow()
         assert "Fit to the new size" not in spy.menus

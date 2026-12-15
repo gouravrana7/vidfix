@@ -6,7 +6,7 @@ from fractions import Fraction
 
 import pytest
 
-from vidfix.core.convert import build_convert_plan
+from vidfix.core.convert import build_convert_plan, convert
 from vidfix.core.duration import Resolution
 from vidfix.core.generate import BT709_VF, color_vf
 from vidfix.core.probe import AudioInfo, MediaInfo
@@ -39,7 +39,9 @@ class TestStreamCopyFastPath:
         assert "libx264" in p.args
 
     def test_different_codec_reencodes(self) -> None:
-        p = build_convert_plan("in.mp4", "out.mp4", source(codec="hevc"), duration=5.0)
+        p = build_convert_plan(
+            "in.mp4", "out.mp4", source(codec="hevc"), codec="h264", duration=5.0
+        )
         assert not p.stream_copy
 
     def test_fps_change_reencodes(self) -> None:
@@ -142,7 +144,7 @@ class TestBroadcastConvert:
         assert not p.stream_copy
         assert "yuv422p" in p.args
         p = build_convert_plan("in.mxf", "out.mxf", mpeg2, codec="mpeg2", duration=5.0)
-        assert p.stream_copy
+        assert not p.stream_copy
 
 
 class TestFilters:
@@ -220,13 +222,13 @@ class TestAudio:
     def test_audio_tone_maps_sine(self) -> None:
         p = build_convert_plan("in.mp4", "out.mp4", source(), audio_tone=True)
         assert any(a.startswith("aevalsrc=0.125893*sin(2*PI*1000*t):c=mono") for a in p.args)
-        assert "0:v" in p.args and "1:a" in p.args
+        assert "0:v:0" in p.args and "1:a" in p.args
 
     def test_audio_silence_maps_anullsrc_and_shortest(self) -> None:
         p = build_convert_plan("in.mp4", "out.mp4", source(), audio_silence=True)
         assert any(a == "anullsrc=r=48000:cl=mono" for a in p.args)
-        assert "0:v" in p.args and "1:a" in p.args
-        assert "-shortest" in p.args
+        assert "0:v:0" in p.args and "1:a" in p.args
+        assert p.args[p.args.index("-t") + 1] == "10.0"
         assert not p.stream_copy
 
     def test_audio_silence_bounded_by_duration(self) -> None:
@@ -281,7 +283,6 @@ class TestNoAudioStreamCopy:
 
 class TestConvertAudioType:
     def test_rejects_unknown_audio(self) -> None:
-        from vidfix.core.convert import convert
 
         with pytest.raises(InvalidSpecError, match="Unknown audio type"):
             convert("in.mp4", "out.mp4", audio="bogus")
@@ -296,8 +297,7 @@ class TestXdcamCopyMatrix:
     ) -> None:
         info = source(codec=source_codec).model_copy(update={"fps": "25"})
         p = build_convert_plan(f"in.{source_ext}", "out.mxf", info, codec=codec, duration=5.0)
-        expected_copy = codec == "mpeg2" and source_codec == "mpeg2video" and source_ext == "mxf"
-        assert p.stream_copy is expected_copy
+        assert not p.stream_copy
         if codec == "xdcam":
             assert "yuv422p" in p.args
 
@@ -352,8 +352,8 @@ class TestConvertToneLevel:
 
     @pytest.mark.parametrize(
         ("channels", "layout", "tone", "kbps"),
-        [(6, None, False, "384k"), (2, None, False, "128k"), (None, None, False, "128k"),
-         (6, "stereo", False, "128k"), (6, None, True, "128k"), (2, "5.1", True, "384k")],
+        [(6, None, False, "768k"), (2, None, False, "128k"), (None, None, False, "128k"),
+         (6, "stereo", False, "128k"), (6, None, True, "768k"), (2, "5.1", True, "768k")],
     )  # fmt: skip
     def test_aac_bitrate_follows_channels(
         self, channels: int | None, layout: str | None, tone: bool, kbps: str
@@ -404,3 +404,150 @@ class TestConvertColor:
     )
     def test_color_vf(self, height: int, matrix: str) -> None:
         assert color_vf(height).startswith(f"scale=out_color_matrix={matrix}:out_range=tv,")
+
+
+class TestKeepSource:
+    def test_all_audio_tracks_mapped(self) -> None:
+        info = source().model_copy(update={"audio_track_count": 3})
+        p = build_convert_plan("in.mp4", "o.mkv", info, fps=Fraction(25))
+        assert [p.args[i + 1] for i, a in enumerate(p.args) if a == "-map"][:4] == [
+            "0:v:0",
+            "0:a:0",
+            "0:a:1",
+            "0:a:2",
+        ]
+
+    def test_box_with_fewer_tracks_warns(self) -> None:
+        info = source().model_copy(update={"audio_track_count": 8})
+        p = build_convert_plan("in.mp4", "o.flv", info)
+        assert "0:a:1" not in p.args
+        assert any("kept the first 1 of 8" in w for w in p.warnings)
+
+    def test_source_codec_and_pix_fmt_kept(self) -> None:
+        info = source(codec="prores").model_copy(update={"pix_fmt": "yuv422p10le"})
+        p = build_convert_plan("in.mov", "o.mov", info, fps=Fraction(25))
+        assert "prores_ks" in p.args
+        assert p.args[p.args.index("-pix_fmt") + 1] == "yuv422p10le"
+
+    def test_interlaced_source_stays_interlaced(self) -> None:
+        info = source().model_copy(update={"fps": "25", "field_order": "tff"})
+        p = build_convert_plan("in.mp4", "o.mp4", info, duration=12.0)
+        assert any("setfield=tff" in a for a in p.args)
+        assert not p.warnings
+
+    def test_interlaced_source_progressive_when_output_cannot(self) -> None:
+        info = source().model_copy(update={"fps": "25", "field_order": "tff"})
+        p = build_convert_plan("in.mp4", "o.mp4", info, res=Resolution(1280, 720))
+        assert not any("setfield" in a for a in p.args)
+        assert any("written progressive" in w for w in p.warnings)
+
+    def test_tone_follows_source_tracks_and_channels(self) -> None:
+        info = source().model_copy(
+            update={"audio": AudioInfo(codec="aac", channels=2), "audio_track_count": 2}
+        )
+        p = build_convert_plan("in.mp4", "o.mp4", info, audio_silence=True)
+        assert p.args.count("anullsrc=r=48000:cl=stereo") == 2
+        assert "2:a" in p.args
+
+
+class TestNothingToChange:
+    def test_same_type_no_option_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import vidfix.core.convert as mod
+
+        monkeypatch.setattr(mod, "probe", lambda *_a, **_k: source())
+        with pytest.raises(InvalidSpecError, match="Nothing to change"):
+            convert("in.mp4", "out.mp4", runner=object())  # type: ignore[arg-type]
+
+
+class TestKeepHelpers:
+    def test_prores_4444_stays_4444(self) -> None:
+        from vidfix.core.convert import keep_pix_fmt
+        from vidfix.core.ffmpeg import video_codec_args
+
+        info = source(codec="prores").model_copy(update={"pix_fmt": "yuv444p12le"})
+        args = keep_pix_fmt(video_codec_args("prores"), "prores", info)
+        assert args[args.index("-pix_fmt") + 1] == "yuv444p10le"
+        assert args[args.index("-profile:v") + 1] == "4"
+
+    @pytest.mark.parametrize(("codec", "kept"), [("h265", True), ("vp9", True), ("h264", False)])
+    def test_ten_bit_kept_only_into_high_depth_codecs(self, codec: str, kept: bool) -> None:
+        from vidfix.core.convert import keep_pix_fmt
+        from vidfix.core.ffmpeg import video_codec_args
+
+        info = source(codec="prores").model_copy(update={"pix_fmt": "yuv420p10le"})
+        args = keep_pix_fmt(video_codec_args(codec), codec, info)
+        assert ("yuv420p10le" in args) is kept
+
+    def test_source_timecode_carried_where_it_fits(self) -> None:
+        info = source().model_copy(update={"timecode": "10:00:00:00"})
+        p = build_convert_plan("in.mp4", "o.mov", info, fps=Fraction(25))
+        assert p.args[p.args.index("-timecode") + 1] == "10:00:00:00"
+        assert "-timecode" not in build_convert_plan("in.mp4", "o.ts", info, fps=Fraction(25)).args
+
+    def test_pcm_kept_in_mov_not_in_mp4(self) -> None:
+        info = source().model_copy(update={"audio": AudioInfo(codec="pcm_s24le", channels=2)})
+        mov = build_convert_plan("in.mov", "o.mov", info, fps=Fraction(25)).args
+        mp4 = build_convert_plan("in.mov", "o.mp4", info, fps=Fraction(25)).args
+        assert mov[mov.index("-c:a") + 1] == "pcm_s24le"
+        assert mp4[mp4.index("-c:a") + 1] == "aac"
+
+    def test_wide_color_tags_carried(self) -> None:
+        info = source(codec="hevc").model_copy(
+            update={"color_space": "bt2020nc", "color_transfer": "smpte2084"}
+        )
+        args = build_convert_plan("in.mp4", "o.mkv", info, fps=Fraction(25)).args
+        assert args[args.index("-color_trc") + 1] == "smpte2084"
+        assert "-color_primaries" not in args
+
+
+class TestFullRange:
+    def test_full_range_source_stays_full(self) -> None:
+        info = source().model_copy(update={"color_range": "pc"})
+        vf = build_convert_plan("in.mp4", "o.mp4", info, fps=Fraction(25)).args
+        chain = vf[vf.index("-vf") + 1]
+        assert "out_range=pc" in chain and "range=pc" in chain
+
+    def test_limited_range_source_stays_broadcast(self) -> None:
+        vf = build_convert_plan("in.mp4", "o.mp4", source(), fps=Fraction(25)).args
+        assert "out_range=tv" in vf[vf.index("-vf") + 1]
+
+
+class TestSubtitleAndToneLimits:
+    def test_text_subs_mapped_picture_subs_left_out(self) -> None:
+        info = source().model_copy(update={"subtitle_codecs": ["hdmv_pgs_subtitle", "subrip"]})
+        p = build_convert_plan("in.mkv", "o.mkv", info, fps=Fraction(25))
+        assert "0:s:1" in p.args and "0:s:0" not in p.args
+        assert p.args[p.args.index("-c:s") + 1] == "srt"
+        assert any("left out 1 subtitle" in w for w in p.warnings)
+
+    def test_box_without_subs_warns(self) -> None:
+        info = source().model_copy(update={"subtitle_codecs": ["subrip"]})
+        p = build_convert_plan("in.mkv", "o.avi", info, fps=Fraction(25))
+        assert "-c:s" not in p.args
+        assert any("left out 1 subtitle" in w for w in p.warnings)
+
+    def test_tone_tracks_follow_box_limit(self) -> None:
+        info = source().model_copy(update={"audio_track_count": 8})
+        p = build_convert_plan("in.mp4", "o.flv", info, audio_tone=True)
+        assert "1:a" in p.args and "2:a" not in p.args
+        assert any("kept the first 1 of 8" in w for w in p.warnings)
+
+
+def test_smooth_refuses_single_frame() -> None:
+    one = source(duration=0.04).model_copy(update={"fps": "25"})
+    with pytest.raises(InvalidSpecError, match="single frame"):
+        build_convert_plan("in.mp4", "o.mp4", one, fps=Fraction(50), smooth=True)
+
+
+@pytest.mark.parametrize(("start", "duration"), [(10.0, None), (12.0, "12s")])
+def test_caption_starting_after_the_end_refused(
+    monkeypatch: pytest.MonkeyPatch, start: float, duration: str | None
+) -> None:
+    import vidfix.core.convert as mod
+
+    monkeypatch.setattr(mod, "probe", lambda *_a, **_k: source())
+    with pytest.raises(InvalidSpecError, match="video ends at"):
+        convert(
+            "in.mp4", "o.mkv", text="hi", start=start, duration=duration,
+            runner=object(),  # type: ignore[arg-type]
+        )  # fmt: skip

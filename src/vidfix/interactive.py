@@ -838,7 +838,7 @@ def convert_flow() -> list[str]:
     caption = ask_caption_flags()
     broadcast = ask_broadcast(output, codec, rate, pd, size, bool(scan), tone=audio == "tone")
     timecode = confirm("Burn in a running timecode?")
-    return [
+    argv = [
         "convert", source,
         *_opt("--preset", preset), *_opt("--fps", fps), *_opt("--duration", duration),
         *_opt("--res", res), *_opt("--codec", codec),
@@ -849,6 +849,12 @@ def convert_flow() -> list[str]:
         *_opt("--audio-layout", None if layout == "keep" else layout),
         *caption, *scan, *broadcast, *(["--timecode"] if timecode else []), "-o", output,
     ]  # fmt: skip
+    if argv[2:] == ["-o", output] and Path(output).suffix.lower() == Path(source).suffix.lower():
+        console.print(
+            "[red]Nothing to change: pick at least one change, or another file type.[/red]"
+        )
+        return convert_flow()
+    return argv
 
 
 PATTERN_CHOICES = ["smpte", "color-bars", "testsrc", "gradient", "solid:red"]

@@ -85,6 +85,8 @@ def parse_duration(spec: str | int | float) -> float:
         seconds = float(clock.group("seconds"))
         if minutes >= 60 and hours:
             raise InvalidSpecError(f"Invalid duration {spec!r}: minutes must be < 60.")
+        if seconds >= 60:
+            raise InvalidSpecError(f"Invalid duration {spec!r}: seconds must be < 60.")
         return _validate_duration(hours * 3600 + minutes * 60 + seconds, spec)
 
     simple = _SECONDS_RE.match(text)
@@ -124,10 +126,11 @@ def parse_fps(spec: str | int | float | Fraction) -> Fraction:
     if not text:
         raise InvalidSpecError("FPS is empty; expected e.g. '30', '59.94', or '30000/1001'.")
 
-    if text in DROP_FRAME_RATES:
-        return DROP_FRAME_RATES[text]
-    if text in FPS_ALIASES:
-        return FPS_ALIASES[text]
+    short = text.rstrip("0").rstrip(".") if "." in text else text
+    if short in DROP_FRAME_RATES:
+        return DROP_FRAME_RATES[short]
+    if short in FPS_ALIASES:
+        return FPS_ALIASES[short]
 
     fraction = _FRACTION_RE.match(text)
     if fraction:

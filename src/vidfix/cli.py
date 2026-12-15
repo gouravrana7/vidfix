@@ -68,9 +68,9 @@ def main(
         app(wizard())
 
 
-def _fail(error: Exception) -> NoReturn:
+def _fail(error: Exception, code: int = 1) -> NoReturn:
     err_console.print(f"[red]error:[/red] {escape(str(error))}")
-    raise typer.Exit(code=1)
+    raise typer.Exit(code=code)
 
 
 OpenFlag = Annotated[bool, typer.Option("--open", help="Open the result when done.")]
@@ -104,6 +104,13 @@ ToneLevelOpt = Annotated[
 def _interlaced(flag: bool | None, merged: dict[str, Any]) -> bool:
     """An explicit --interlaced/--progressive wins over the preset."""
     return flag if flag is not None else merged.get("interlaced") == "true"
+
+
+def _scan(flag: bool | None, merged: dict[str, Any]) -> bool | None:
+    """Like ``_interlaced``, but None (follow the source) when neither flag nor preset sets it."""
+    if flag is None and "interlaced" not in merged:
+        return None
+    return _interlaced(flag, merged)
 
 
 def _wrote(path: Path, note: str = "", open_file: bool = False) -> None:
@@ -262,7 +269,13 @@ def generate(
     ] = "tone",
     audio_layout: Annotated[
         str | None,
-        typer.Option("--audio-layout", help="Audio channels: mono, stereo, 5.1, 7.1, left, right."),
+        typer.Option(
+            "--audio-layout",
+            help=(
+                "Audio channels: mono, stereo, 5.1, 7.1, "
+                "left or right (2 channels, sound on one side)."
+            ),
+        ),
     ] = None,
     timecode: Annotated[
         bool,
@@ -420,7 +433,10 @@ def attach(
     output: Annotated[Path, typer.Option("-o", "--output", help="Output file path.")],
     audio: Annotated[
         list[Path] | None,
-        typer.Option("--audio", help="Audio file to add as a track (repeat for more tracks)."),
+        typer.Option(
+            "--audio",
+            help="Audio file for its own track (repeat for more); replaces the source audio.",
+        ),
     ] = None,
     subs: Annotated[
         Path | None, typer.Option("--subs", help="Subtitle file (.srt/.vtt) to add.")
@@ -501,7 +517,10 @@ def convert(
         str | None,
         typer.Option(
             "--audio-layout",
-            help="Reshape audio channels: mono, stereo, 5.1, 7.1, left, right.",
+            help=(
+                "Reshape audio channels: mono, stereo, 5.1, 7.1, "
+                "left or right (2 channels, sound on one side)."
+            ),
         ),
     ] = None,
     precise: Annotated[
@@ -564,7 +583,7 @@ def convert(
                 end=end,
                 timecode=timecode,
                 start_tc=start_tc,
-                interlaced=_interlaced(interlaced, merged),
+                interlaced=_scan(interlaced, merged),
                 tone_level=tone_level,
                 on_progress=on_progress,
             )
@@ -643,7 +662,10 @@ def verify(
         float, typer.Option(help="Allowed duration deviation in seconds.")
     ] = verify_mod.DEFAULT_DURATION_TOLERANCE,
     channels: Annotated[
-        int | None, typer.Option(min=1, help="Expected audio channels, e.g. 2 (stereo), 6 (5.1).")
+        int | None,
+        typer.Option(
+            min=1, help="Expected channels of the first audio track, e.g. 2 (stereo), 6 (5.1)."
+        ),
     ] = None,
     sample_rate: Annotated[
         int | None, typer.Option(min=1, help="Expected audio sample rate in Hz, e.g. 48000.")
@@ -707,7 +729,7 @@ def verify(
         bool, typer.Option("--json", help="Emit machine-readable JSON instead of a table.")
     ] = False,
 ) -> None:
-    """Assert a file matches specs; exit 0 on pass, 1 on fail (designed for CI)."""
+    """Assert a file matches specs; exit 0 on pass, 1 on a failed check, 2 on bad usage."""
     specs = (
         *(fps, duration, res, codec, channels, sample_rate),
         *(audio_tracks, pix_fmt, start_tc, field_order, loudness, color, color_range),
@@ -720,7 +742,8 @@ def verify(
                 "--channels/--sample-rate/--audio-tracks/--pix-fmt/--start-tc/--field-order/"
                 "--loudness/--color/--range/--true-peak/--no-black/--no-freeze/--no-silence/"
                 "--legal."
-            )
+            ),
+            code=2,
         )
     try:
         result = verify_mod.verify(
@@ -748,7 +771,7 @@ def verify(
             legal=legal,
         )
     except VidfixError as exc:
-        _fail(exc)
+        _fail(exc, code=2)
 
     if json_out:
         console.print_json(result.model_dump_json())

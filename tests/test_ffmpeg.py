@@ -313,7 +313,7 @@ class TestFfprobeBesideFfmpegMatrix:
 
 class TestAacBitratePerChannel:
     @pytest.mark.parametrize(
-        ("channels", "kbps"), [(None, "128k"), (1, "128k"), (2, "128k"), (6, "384k"), (8, "512k")]
+        ("channels", "kbps"), [(None, "128k"), (1, "128k"), (2, "128k"), (6, "768k"), (8, "1024k")]
     )
     def test_aac_scales(self, channels: int | None, kbps: str) -> None:
         assert audio_codec_args("o.mp4", channels) == ["-c:a", "aac", "-b:a", kbps]

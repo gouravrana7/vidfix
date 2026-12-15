@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from vidfix.core.attach import build_attach_args, subtitle_codec
+from vidfix.core.attach import build_attach_args, check_subtitle_file, subtitle_codec
 from vidfix.core.capabilities import can_copy_video
+from vidfix.core.probe import AudioInfo, MediaInfo
 from vidfix.exceptions import InvalidSpecError
 
 
 class TestBuildAttachArgs:
-    @pytest.mark.parametrize(("channels", "kbps"), [(None, "128k"), (8, "512k")])
+    @pytest.mark.parametrize(("channels", "kbps"), [(None, "128k"), (8, "1024k")])
     def test_aac_bitrate_follows_channels(self, channels: int | None, kbps: str) -> None:
         args = build_attach_args("v.mp4", "out.mp4", audios=["a.wav"], channels=channels)
         assert args[args.index("-b:a") + 1] == kbps
@@ -150,3 +153,73 @@ class TestSubtitleCodec:
     )
     def test_map(self, output: str, codec: str) -> None:
         assert subtitle_codec(output) == codec
+
+
+class TestAttachKeepsSource:
+    @staticmethod
+    def xdcam() -> MediaInfo:
+        return MediaInfo(
+            path="x.mxf", container="mxf", duration=6.0, width=1920, height=1080, fps="25",
+            video_codec="mpeg2video", pix_fmt="yuv422p", field_order="tff",
+            timecode="10:00:00:00", audio=AudioInfo(codec="pcm_s24le", channels=1),
+            audio_track_count=8,
+        )  # fmt: skip
+
+    def test_subs_only_keeps_every_track_codec_fields_and_timecode(self) -> None:
+        args = build_attach_args(
+            "x.mxf", "o.mkv", subs="s.srt", video_codec="mpeg2", source=self.xdcam()
+        )
+        assert [args[i + 1] for i, a in enumerate(args) if a == "-map"][1:9] == [
+            f"0:a:{k}" for k in range(8)
+        ]
+        assert args[args.index("-c:v") + 1] == "copy"
+        assert args[args.index("-timecode") + 1] == "10:00:00:00"
+        assert args[args.index("-c:a") + 1] == "pcm_s24le"
+
+    def test_burn_keeps_codec_422_and_fields(self) -> None:
+        args = build_attach_args(
+            "x.mxf", "o.ts", subs="s.srt", burn=True, video_codec="mpeg2", source=self.xdcam()
+        )
+        assert args[args.index("-vf") + 1] == "subtitles='s.srt',setfield=tff"
+        assert args[args.index("-pix_fmt") + 1] == "yuv422p"
+        assert "+ildct+ilme" in args[args.index("-flags") + 1]
+
+    def test_added_audio_gets_container_codec(self) -> None:
+        args = build_attach_args("x.mxf", "o.mkv", audios=["a.wav"], source=self.xdcam())
+        assert args[args.index("-c:a") + 1] == "aac"
+
+    def test_without_source_reencode_uses_container_default(self) -> None:
+        args = build_attach_args("v.avi", "o.mp4", subs="s.srt", video_codec="h264")
+        assert "libx264" in args
+
+    def test_burn_into_mxf_stays_xdcam(self) -> None:
+        args = build_attach_args(
+            "x.mxf", "o.mxf", subs="s.srt", burn=True, video_codec="mpeg2", source=self.xdcam()
+        )
+        assert args[args.index("-g") + 1] == "12"
+        assert args[args.index("-pix_fmt") + 1] == "yuv422p"
+
+
+class TestCheckSubtitleFile:
+    @pytest.mark.parametrize(
+        ("name", "data"),
+        [("e.srt", b""), ("g.srt", b"garbage\n"), ("g.vtt", b"WEBVTT\n"),
+         ("g.ass", b"[Script Info]\n")],
+    )  # fmt: skip
+    def test_refused(self, tmp_path: Path, name: str, data: bytes) -> None:
+        path = tmp_path / name
+        path.write_bytes(data)
+        with pytest.raises(InvalidSpecError, match="has no subtitles"):
+            check_subtitle_file(path)
+
+    @pytest.mark.parametrize(
+        ("name", "data"),
+        [("ok.srt", b"1\n00:00:00,000 --> 00:00:01,000\nHi\n"),
+         ("u16.srt", "1\n00:00:00,000 --> 00:00:01,000\nHi\n".encode("utf-16")),
+         ("ok.ass", b"[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Hi\n"),
+         ("x.txt", b"")],
+    )  # fmt: skip
+    def test_accepted(self, tmp_path: Path, name: str, data: bytes) -> None:
+        path = tmp_path / name
+        path.write_bytes(data)
+        check_subtitle_file(path)

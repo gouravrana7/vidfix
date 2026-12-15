@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from fractions import Fraction
 from pathlib import Path
@@ -128,6 +129,9 @@ def check_specs(
     """
     if fps_tolerance < 0 or duration_tolerance < 0 or loudness_tolerance < 0:
         raise InvalidSpecError("Tolerances can't be negative.")
+    numbers = (fps_tolerance, duration_tolerance, loudness_tolerance, loudness, true_peak)
+    if any(n is not None and not math.isfinite(n) for n in numbers):
+        raise InvalidSpecError("Numbers must be real values, not nan or inf.")
     if color is not None and color not in COLOR_CHOICES:
         raise InvalidSpecError(
             f"Unknown color standard {color!r}; expected one of: {', '.join(COLOR_CHOICES)}."

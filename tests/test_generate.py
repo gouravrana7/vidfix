@@ -448,3 +448,9 @@ class TestSlate:
         out = gen.generate(tmp_path / "clip.mp4", slate=True, runner=Fake())  # type: ignore[arg-type]
         assert out.name == "clip.mp4"
         assert not Path(files[0]).exists()
+
+
+@pytest.mark.parametrize("kwargs", [{"layout": "5.1"}, {"tone_level": -12.0}])
+def test_picture_refuses_audio_options(kwargs: dict[str, object]) -> None:
+    with pytest.raises(InvalidSpecError, match="A picture has no sound"):
+        build_generate_args("o.png", FPS30, 1.0, RES, **kwargs)  # type: ignore[arg-type]

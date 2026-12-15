@@ -113,7 +113,7 @@ class TestGenerateCli:
         assert rec.kwargs["fps"] == expected_fps
         assert rec.kwargs["drop_frame"] is None
 
-    def test_error_exits_1(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_error_exits_2(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def boom(*args: Any, **kwargs: Any) -> None:
             raise ConversionError("ffmpeg exploded")
 
@@ -269,7 +269,7 @@ class TestConvertCli:
         assert rec.kwargs["layout"] == "mono"
         assert rec.kwargs["precise"] is True
 
-    def test_error_exits_1(self, monkeypatch: pytest.MonkeyPatch, fake_probe: None) -> None:
+    def test_error_exits_2(self, monkeypatch: pytest.MonkeyPatch, fake_probe: None) -> None:
         def boom(*args: Any, **kwargs: Any) -> None:
             raise ConversionError("bad input")
 
@@ -297,7 +297,7 @@ class TestCaptionCli:
 
 
 class TestCaptionErrorCli:
-    def test_error_exits_1(self, monkeypatch: pytest.MonkeyPatch, fake_probe: None) -> None:
+    def test_error_exits_2(self, monkeypatch: pytest.MonkeyPatch, fake_probe: None) -> None:
         def boom(*args: Any, **kwargs: Any) -> None:
             raise ConversionError("drawtext missing")
 
@@ -332,7 +332,7 @@ class TestAttachCli:
         assert result.exit_code == 0
         assert [str(a) for a in rec.kwargs["audio"]] == ["en.wav", "hi.mp3"]
 
-    def test_error_exits_1(self, monkeypatch: pytest.MonkeyPatch, fake_probe: None) -> None:
+    def test_error_exits_2(self, monkeypatch: pytest.MonkeyPatch, fake_probe: None) -> None:
         def boom(*args: Any, **kwargs: Any) -> None:
             raise ConversionError("nothing to attach")
 
@@ -357,7 +357,7 @@ class TestFormatCli:
         assert result.exit_code == 0
         assert "wrote clip.mp4" in result.output
 
-    def test_error_exits_1(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_error_exits_2(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def boom(*args: Any, **kwargs: Any) -> None:
             raise ConversionError("unsupported format")
 
@@ -391,13 +391,13 @@ class TestVerifyCli:
         assert result.exit_code == 0
         assert '"passed"' in result.output
 
-    def test_error_exits_1(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_error_exits_2(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def boom(*args: Any, **kwargs: Any) -> None:
             raise ConversionError("probe failed")
 
         monkeypatch.setattr(cli.verify_mod, "verify", boom)
         result = runner.invoke(cli.app, ["verify", "f.mp4", "--fps", "25"])
-        assert result.exit_code == 1
+        assert result.exit_code == 2
         assert "probe failed" in combined_output(result)
 
     def test_audio_picture_and_timecode_specs_reach_core(
@@ -435,7 +435,7 @@ class TestVerifyCli:
 
     def test_nothing_to_verify(self) -> None:
         result = runner.invoke(cli.app, ["verify", "f.mp4"])
-        assert result.exit_code == 1
+        assert result.exit_code == 2
         assert "Nothing to verify" in combined_output(result)
 
 
@@ -495,7 +495,7 @@ class TestInfoCli:
         assert result.exit_code == 0
         assert '"container"' in result.output
 
-    def test_error_exits_1(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_error_exits_2(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def boom(*args: Any, **kwargs: Any) -> None:
             raise ConversionError("cannot read file")
 
@@ -586,7 +586,7 @@ class TestVariantsCli:
 
 
 class TestVariantsErrorCli:
-    def test_error_exits_1(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_error_exits_2(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def boom(*args: Any, **kwargs: Any) -> None:
             raise ConversionError("plan failed")
 
@@ -629,7 +629,7 @@ class TestWizardDispatchCli:
 
 
 class TestPresetListErrorCli:
-    def test_error_exits_1(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_error_exits_2(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def boom() -> None:
             raise ConversionError("bad user presets.yaml")
 
@@ -661,8 +661,13 @@ class TestInterlacedFlagMatrix:
             args = ["convert", "in.mp4", "-o", "o.mp4"]
         args += [*(["--preset", preset] if preset else []), *([flag] if flag else [])]
         assert runner.invoke(cli.app, args).exit_code == 0
-        expected = {"--interlaced": True, "--progressive": False}.get(
-            flag or "", preset == "broadcast-1080i"
+        follows_source = command == "convert" and flag is None and preset != "broadcast-1080i"
+        expected = (
+            None
+            if follows_source
+            else {"--interlaced": True, "--progressive": False}.get(
+                flag or "", preset == "broadcast-1080i"
+            )
         )
         assert rec.kwargs["interlaced"] is expected
 

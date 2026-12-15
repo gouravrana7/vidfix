@@ -176,7 +176,11 @@ vidfix convert in.mp4 --preset df60 -o out.mp4              # 59.94 = exact 6000
 vidfix convert in.mp4 --audio-layout 5.1 -o out.mp4         # remix audio to 5.1
 ```
 
-Trims with an unchanged codec are stream-copied (instant, no quality loss).
+Only what you ask for changes: the codec, pixel format (4:2:2, 10-bit),
+interlacing, every audio track and soft subtitles carry over from the source
+when the output can hold them. Trims with an unchanged codec are stream-copied
+(instant, no quality loss); MPEG-2/XDCAM in `.mxf` is re-encoded instead, since
+copying its frames breaks the file index.
 Resolution changes pad with black bars to preserve aspect ratio (`--stretch` to
 disable). Drop-frame rates are handled as exact rationals
 (`30000/1001`), never lossy floats.
@@ -187,14 +191,14 @@ disable). Drop-frame rates are handled as exact rationals
 | `--fps` | Target frame rate: `30`, `59.94`, `30000/1001` | keep source |
 | `--duration` | Target duration: `30s`, `1min`, `1:30`, `90` — trims or extends | keep source |
 | `--res` | Target resolution: `1280x720`, `720p`, `4k` | keep source |
-| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora`, `xdcam` (broadcast HD422, `.mxf`; 1080 at 23.976/25/29.97, 720 at 50/59.94) | fits the output container |
+| `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora`, `xdcam` (broadcast HD422, `.mxf`; 1080 at 23.976/25/29.97, 720 at 50/59.94) | keep source if the output can hold it, else what fits the output |
 | `--preset` | Preset name for defaults (`vidfix preset list`) | — |
 | `--smooth` | Motion-interpolate fps changes (minterpolate) | off |
 | `--extend-mode` | When target duration > source: `freeze` last frame or `loop` | `freeze` |
 | `--stretch` | Stretch to target resolution (no pad bars) | off |
-| `--audio` | Audio track: `keep` source, `tone` (1 kHz line-up tone), `silence`, `none` (drop) — matches `generate` (`--no-audio`/`--audio-tone` still work as aliases) | `keep` |
-| `--tone-level` | How loud the line-up tone is, in dBFS, `-60` to `0` (`-18` EBU, `-20` SMPTE); needs `--audio tone` | `-18` |
-| `--audio-layout` | Reshape audio channels: `mono`, `stereo`, `5.1`, `7.1`, `left`, `right` | keep source |
+| `--audio` | Audio: `keep` every source track, `tone` (1 kHz line-up tone), `silence` (both with the source's track and channel count), `none` (drop) — matches `generate` (`--no-audio`/`--audio-tone` still work as aliases) | `keep` |
+| `--tone-level` | How loud the line-up tone is, in dBFS, `-60` to `0` (`-18` EBU, `-20` SMPTE; exact in PCM such as `.wav`/`.mxf`, within about 1 dB in AAC); needs `--audio tone` | `-18` |
+| `--audio-layout` | Reshape audio channels: `mono`, `stereo`, `5.1`, `7.1`, or `left`/`right` (2 channels, sound on one side) | keep source |
 | `--precise` | Force re-encode for frame-accurate trims | off |
 | `--text` + `--position`/`--size`/`--color`/`--start`/`--end` | Burn a caption while converting (same options as `caption`) | — |
 | `--timecode` | Burn in a running timecode | off |
@@ -234,8 +238,8 @@ audio-only (`.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`, `.aac`), or a stil
 | `--pattern` | Test pattern: `smpte`, `color-bars`, `testsrc`, `gradient`, `solid:COLOR` | `smpte` |
 | `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora`, `xdcam` (broadcast HD422, `.mxf`; 1080 at 23.976/25/29.97, 720 at 50/59.94) | fits the output container |
 | `--audio` | Audio track: `tone` (1 kHz line-up tone), `silence`, `none` | `tone` |
-| `--tone-level` | How loud the line-up tone is, in dBFS, `-60` to `0` (`-18` EBU, `-20` SMPTE); needs `--audio tone` | `-18` |
-| `--audio-layout` | Audio channels: `mono`, `stereo`, `5.1`, `7.1`, `left`, `right` (`.mp3` and `.mpg` hold stereo at most) | `mono` tone / `stereo` silence |
+| `--tone-level` | How loud the line-up tone is, in dBFS, `-60` to `0` (`-18` EBU, `-20` SMPTE; exact in PCM such as `.wav`/`.mxf`, within about 1 dB in AAC); needs `--audio tone` | `-18` |
+| `--audio-layout` | Audio channels: `mono`, `stereo`, `5.1`, `7.1`, or `left`/`right` (2 channels, sound on one side); `.mp3` and `.mpg` hold stereo at most | `mono` tone / `stereo` silence |
 | `--timecode` | Burn in running timecode (`HH:MM:SS:FF`; drop-frame `;FF` for NTSC) | off |
 | `--start-tc` | Start timecode stored in the file (`10:00:00:00`; `;00` = drop-frame); burn-in starts from it | none |
 | `--interlaced` / `--progressive` | Interlaced, top field first, at 25 or 29.97 fps (h264 in mp4/mov/ts/avi, mpeg2 in mxf/mpg/ts, xdcam); `--progressive` overrides an interlaced preset | progressive |
@@ -258,7 +262,7 @@ vidfix verify out.mxf --loudness -23 --color bt709 --range tv   # loudness, HD c
 vidfix verify master.mxf --loudness -23 --true-peak -1 --no-black --no-silence --legal   # delivery checks
 ```
 
-Prints a pass/fail table per property; exit code 0/1.
+Prints a pass/fail table per property; exit code 0 when every check passes, 1 when a check fails, 2 when the command itself is wrong (missing file, nothing to check).
 
 | Option | Meaning | Default |
 |---|---|---|
@@ -344,7 +348,7 @@ vidfix attach clip.mp4 --audio track.m4a --subs subs.srt -o out.mkv # all at onc
 | Option | Meaning | Default |
 |---|---|---|
 | `-o, --output` | Output file path | required |
-| `--audio` | Audio file to add as a track (repeat for multiple tracks) | — |
+| `--audio` | Audio file for its own track (repeat for multiple tracks); replaces the source audio | — |
 | `--subs` | Subtitle file (.srt/.vtt/.ass/.ssa) to add | — |
 | `--burn` | Burn subtitles into the picture (else a soft, toggle-able track) | off |
 
