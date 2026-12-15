@@ -5,7 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.1] - 2026-12-15
+
+### What's new
+
+- **Converting keeps what you didn't ask to change.** `convert`, `caption`,
+  `format` and `attach` keep the source's codec, 4:2:2 / 10-bit, interlacing,
+  every audio track, subtitles, start timecode, PCM audio and full range,
+  wherever the output can hold them. A plain trim stream-copies again.
+- **Safer.** Odd input (`1:75`, `29.970`, an empty `.srt`, an unknown color,
+  a caption after the video ends) stops with a clear message before anything
+  is written. `verify` exits 2 for a wrong command, 1 for a failed check.
 
 ### Fixed
 
