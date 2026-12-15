@@ -65,7 +65,7 @@ def media_kind(path: str) -> str:
     raise InvalidSpecError(f"Unsupported format {ext!r} for {path}; supported: {supported}.")
 
 
-def build_format_args(input_path: str, output: str) -> list[str]:
+def build_format_args(input_path: str, output: str, channels: int | None = None) -> list[str]:
     """Pure builder for a format-conversion FFmpeg argument list."""
     src, dst = media_kind(input_path), media_kind(output)
     out_ext = Path(output).suffix.lower()
@@ -85,7 +85,8 @@ def build_format_args(input_path: str, output: str) -> list[str]:
             raise InvalidSpecError(
                 "Can only extract audio from a video or audio file, not from an image."
             )
-        return [*args, "-vn", output]
+        wav = audio_codec_args(output) if out_ext == ".wav" else []
+        return [*args, "-vn", *wav, output]
 
     if src in ("image", "audio"):
         raise InvalidSpecError(
@@ -97,7 +98,7 @@ def build_format_args(input_path: str, output: str) -> list[str]:
         return [*args, "-filter_complex", _GIF_FILTER, "-an", output]
 
     codec = default_codec_for(output)
-    return [*args, *video_codec_args(codec, output), *audio_codec_args(output), output]
+    return [*args, *video_codec_args(codec, output), *audio_codec_args(output, channels), output]
 
 
 def to_format(
@@ -110,8 +111,9 @@ def to_format(
     from vidfix.core.probe import probe
 
     runner = runner or FFmpegRunner()
-    args = build_format_args(str(input_path), str(output))
     source = probe(input_path, runner=runner)
+    channels = source.audio.channels if source.audio else None
+    args = build_format_args(str(input_path), str(output), channels)
     if media_kind(str(output)) == "audio" and source.audio is None:
         raise InvalidSpecError(f"{input_path} has no audio track to extract.")
     prepare_output(output, input_path)

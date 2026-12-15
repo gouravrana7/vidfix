@@ -1006,7 +1006,7 @@ class TestWizardEndToEnd:
     def test_broadcast_extras_write_xdcam_1080i(self, tmp_path: Path) -> None:
         result = self._wizard(
             ["generate", "video", "wiz.mxf", "smpte", "none", "25", "1", "1080p",
-             "xdcam", "tone", "stereo", "", "y", "y", "10:00:00:00", "n", "run"],
+             "xdcam", "tone", "stereo", "", "y", "y", "10:00:00:00", "n", "", "", "", "n", "run"],
             tmp_path,
         )  # fmt: skip
         assert result.exit_code == 0, result.output
@@ -1016,7 +1016,7 @@ class TestWizardEndToEnd:
 
     def test_numbers_work_as_answers(self, tmp_path: Path) -> None:
         result = self._wizard(
-            ["1", "2", "num.ogg", "1", "2", "1s", "1"],
+            ["1", "2", "num.ogg", "1", "2", "1s", "", "1"],
             tmp_path,
         )  # fmt: skip
         assert result.exit_code == 0, result.output
@@ -1025,7 +1025,9 @@ class TestWizardEndToEnd:
         assert info.audio is not None and info.audio.channels == 2
 
     def test_cancel_writes_nothing(self, tmp_path: Path) -> None:
-        result = self._wizard(["generate", "audio-only", "no.wav", "", "", "", "cancel"], tmp_path)
+        result = self._wizard(
+            ["generate", "audio-only", "no.wav", "", "", "", "", "cancel"], tmp_path
+        )
         assert result.exit_code == 0, result.output
         assert "nothing was written" in result.output
         assert not (tmp_path / "no.wav").exists()
@@ -1408,3 +1410,240 @@ class TestSecondReviewRealFfmpeg:
         generate(out, fps=fps, duration="0.5", res="1080p", codec=codec, interlaced=True)
         assert verify(out, field_order="tff", fps=fps).passed
         assert _decodes(out)
+
+
+LOUDNESS_OFFSET = {"mono": -3.05, "stereo": -0.05, "5.1": 4.65}
+
+
+class TestLineUpToneRealFfmpeg:
+    @pytest.mark.parametrize("level", [-18.0, -20.0, -12.0])
+    @pytest.mark.parametrize("layout", ["mono", "stereo", "5.1"])
+    @pytest.mark.parametrize("ext", ["wav", "mp4", "mxf", "mkv", "webm"])
+    def test_level_reads_back_as_loudness(
+        self, tmp_path: Path, ext: str, layout: str, level: float
+    ) -> None:
+        from vidfix import verify
+
+        out = tmp_path / f"tone.{ext}"
+        generate(out, fps="25", duration="1.5", res="160x120", layout=layout, tone_level=level)
+        want = level + LOUDNESS_OFFSET[layout]
+        result = verify(out, loudness=want, loudness_tolerance=0.5)
+        assert result.passed, result.checks
+        assert _decodes(out)
+
+    @pytest.mark.parametrize("layout", ["stereo", "5.1", "7.1"])
+    def test_every_channel_at_the_level(self, tmp_path: Path, layout: str) -> None:
+        from vidfix.core.ffmpeg import FFmpegRunner
+
+        out = tmp_path / "tone.wav"
+        generate(out, duration="1", layout=layout, tone_level=-20)
+        stats = FFmpegRunner().run(["-i", str(out), "-af", "astats", "-f", "null", "-"]).stderr
+        peaks = [
+            float(line.rsplit(" ", 1)[1]) for line in stats.splitlines() if "Peak level dB" in line
+        ]
+        channel_peaks = peaks[:-1]
+        assert len(channel_peaks) == {"stereo": 2, "5.1": 6, "7.1": 8}[layout]
+        assert all(abs(peak + 20) < 0.05 for peak in channel_peaks)
+
+    def test_convert_tone_level(self, tmp_path: Path, tiny_clip: Path) -> None:
+        from vidfix import convert, verify
+
+        out = tmp_path / "toned.mp4"
+        convert(tiny_clip, out, audio="tone", layout="stereo", tone_level=-20)
+        assert verify(out, loudness=-20.05, loudness_tolerance=0.5).passed
+        assert _decodes(out)
+
+    def test_wrong_loudness_fails_and_silent_file_fails(self, tmp_path: Path) -> None:
+        from vidfix import verify
+
+        loud = tmp_path / "loud.wav"
+        generate(loud, duration="1.5", layout="stereo")
+        assert not verify(loud, loudness=-23).passed
+        mute = tmp_path / "mute.mp4"
+        generate(mute, duration="1", res="160x120", audio="none")
+        check = verify(mute, loudness=-23).checks[0]
+        assert (check.passed, check.actual) == (False, "no audio")
+        quiet = tmp_path / "quiet.wav"
+        generate(quiet, duration="1.5", audio="silence")
+        assert verify(quiet, loudness=-23).checks[0].actual == "-inf LUFS"
+
+
+def _luma(path: Path, at: float) -> float:
+    from vidfix.core.ffmpeg import FFmpegRunner
+
+    stderr = FFmpegRunner().run(
+        ["-i", str(path), "-ss", str(at), "-frames:v", "1", "-vf",
+         "signalstats,metadata=print:key=lavfi.signalstats.YAVG", "-f", "null", "-"]
+    ).stderr  # fmt: skip
+    return float(stderr.rsplit("lavfi.signalstats.YAVG=", 1)[1].split()[0])
+
+
+class TestSlateRealFfmpeg:
+    @pytest.mark.parametrize("ext", ["mp4", "mov", "mkv", "mxf", "webm", "ts"])
+    def test_slate_card_then_bars(self, tmp_path: Path, ext: str) -> None:
+        from vidfix.core.generate import drawtext_available
+
+        if not drawtext_available():
+            pytest.skip("no drawtext-capable FFmpeg on this machine")
+        out = tmp_path / f"slate.{ext}"
+        start_tc = None if ext == "ts" else "10:00:00:00"
+        generate(out, fps="25", duration="3", res="640x360", slate=True, start_tc=start_tc)
+        assert probe(out).duration == pytest.approx(3.0, abs=0.15)
+        assert _luma(out, 0.5) < 40 < _luma(out, 2.5)
+        assert _decodes(out)
+
+    def test_short_clip_is_all_slate(self, tmp_path: Path) -> None:
+        from vidfix.core.generate import drawtext_available
+
+        if not drawtext_available():
+            pytest.skip("no drawtext-capable FFmpeg on this machine")
+        out = tmp_path / "short.mp4"
+        generate(out, fps="25", duration="1", res="640x360", slate=True)
+        assert _luma(out, 0.8) < 40
+
+    @pytest.mark.parametrize("ext", ["wav", "png"])
+    def test_slate_refused_without_video(self, tmp_path: Path, ext: str) -> None:
+        from vidfix.exceptions import InvalidSpecError
+
+        with pytest.raises(InvalidSpecError, match="slate"):
+            generate(tmp_path / f"x.{ext}", slate=True)
+
+
+COLOR_COMBOS = [
+    ("mp4", "h264"), ("mp4", "h265"), ("mp4", "vp9"), ("mov", "prores"), ("mov", "h264"),
+    ("mkv", "h264"), ("mkv", "vp9"), ("webm", "vp9"), ("mxf", "mpeg2"), ("mxf", "xdcam"),
+    ("ts", "h264"), ("mpg", "mpeg2"), ("avi", "h264"), ("flv", "h264"), ("m4v", "h264"),
+    ("3gp", "h264"), ("wmv", "h264"),
+]  # fmt: skip
+
+
+class TestHdColorRealFfmpeg:
+    @pytest.mark.parametrize("kind", _probe_runners())
+    @pytest.mark.parametrize(("ext", "codec"), COLOR_COMBOS)
+    def test_hd_reads_back_bt709(self, tmp_path: Path, ext: str, codec: str, kind: str) -> None:
+        from vidfix import verify
+
+        out = tmp_path / f"hd.{ext}"
+        generate(out, fps="25", duration="0.5", res="1080p", codec=codec)
+        result = verify(out, color="bt709", color_range="tv", runner=_runner(kind))  # type: ignore[arg-type]
+        assert result.passed, result.checks
+        assert _decodes(out)
+
+    def test_ogv_cannot_carry_tags(self, tmp_path: Path) -> None:
+        from vidfix import verify
+
+        out = tmp_path / "hd.ogv"
+        generate(out, fps="25", duration="0.5", res="1080p")
+        assert not verify(out, color="bt709").passed
+
+    @pytest.mark.parametrize("res", ["640x360", "720x576"])
+    def test_sd_tagged_sd_standard(self, tmp_path: Path, res: str) -> None:
+        out = tmp_path / "sd.mp4"
+        generate(out, fps="25", duration="0.5", res=res)
+        assert probe(out).color == "smpte170m/smpte170m/smpte170m"
+
+    def test_interlaced_hd_keeps_both(self, tmp_path: Path) -> None:
+        from vidfix import verify
+
+        out = tmp_path / "i.mxf"
+        generate(out, fps="25", duration="0.5", res="1080p", codec="xdcam", interlaced=True)
+        assert verify(out, color="bt709", field_order="tff").passed
+
+
+class TestConvertColorRealFfmpeg:
+    @pytest.mark.parametrize(
+        ("res", "std"), [("1080p", "bt709"), ("720p", "bt709"), ("640x360", "smpte170m")]
+    )
+    @pytest.mark.parametrize("ext", ["mp4", "mov", "mkv", "webm", "mxf"])
+    def test_convert_tags_output_standard(
+        self, tmp_path: Path, tiny_clip: Path, ext: str, res: str, std: str
+    ) -> None:
+        from vidfix import convert, verify
+
+        out = tmp_path / f"c.{ext}"
+        fps = "25" if ext == "mxf" else None
+        convert(tiny_clip, out, res=res, fps=fps)
+        assert verify(out, color=std, color_range="tv").passed
+        assert _decodes(out)
+
+    def test_hd_to_sd_drops_hd_tag(self, tmp_path: Path) -> None:
+        from vidfix import convert, verify
+
+        hd = tmp_path / "hd.mp4"
+        generate(hd, fps="25", duration="0.5", res="1080p")
+        sd = tmp_path / "sd.mp4"
+        convert(hd, sd, res="640x360")
+        assert verify(sd, color="smpte170m").passed
+
+    @pytest.mark.parametrize("res", ["720x480", "720x576"])
+    def test_sd_generate_passes_smpte170m(self, tmp_path: Path, res: str) -> None:
+        from vidfix import verify
+
+        out = tmp_path / "sd.mp4"
+        generate(out, fps="25", duration="0.5", res=res)
+        assert verify(out, color="smpte170m", color_range="tv").passed
+
+
+class TestDeliveryChecksRealFfmpeg:
+    @pytest.mark.parametrize(("level", "limit", "passed"), [(-18, -1, True), (-0.5, -1, False)])
+    def test_true_peak(self, tmp_path: Path, level: float, limit: float, passed: bool) -> None:
+        from vidfix import verify
+
+        out = tmp_path / "tp.wav"
+        generate(out, duration="1.5", layout="stereo", tone_level=level)
+        assert verify(out, true_peak=limit).passed is passed
+
+    @pytest.mark.parametrize("pattern", ["smpte", "gradient"])
+    @pytest.mark.parametrize("ext", ["mp4", "mxf", "mov", "mpg"])
+    def test_vidfix_output_is_legal_and_clean(self, tmp_path: Path, pattern: str, ext: str) -> None:
+        from vidfix import verify
+
+        out = tmp_path / f"bars.{ext}"
+        generate(out, fps="25", duration="2.5", res="1080p", pattern=pattern)
+        result = verify(out, legal=True, no_black=True, no_silence=True)
+        assert result.passed, result.checks
+
+    def test_xdcam_and_prores_are_legal(self, tmp_path: Path) -> None:
+        from vidfix import verify
+
+        xd = tmp_path / "x.mxf"
+        generate(xd, fps="25", duration="1", res="1080p", codec="xdcam", interlaced=True)
+        pr = tmp_path / "p.mov"
+        generate(pr, fps="25", duration="1", res="1080p", codec="prores")
+        assert verify(xd, legal=True).passed and verify(pr, legal=True).passed
+
+    def test_black_and_silence_found(self, tmp_path: Path) -> None:
+        from vidfix import verify
+
+        out = tmp_path / "black.mp4"
+        generate(out, fps="25", duration="2", res="320x240", pattern="solid:black", audio="silence")
+        by_name = {c.name: c for c in verify(out, no_black=True, no_silence=True).checks}
+        assert not by_name["black"].passed and not by_name["silent"].passed
+        assert by_name["black"].actual.startswith("1 found: 0.0-")
+
+    def test_still_picture_is_frozen(self, tmp_path: Path) -> None:
+        from vidfix import verify
+
+        out = tmp_path / "still.mp4"
+        generate(out, fps="25", duration="3", res="320x240", pattern="solid:gray")
+        assert not verify(out, no_freeze=True).passed
+        assert verify(tmp_path.joinpath("still.mp4"), no_black=True).passed
+
+    def test_full_range_white_is_not_legal(self, tmp_path: Path) -> None:
+        from vidfix import verify
+        from vidfix.core.ffmpeg import FFmpegRunner
+
+        out = tmp_path / "white.mp4"
+        FFmpegRunner().run(
+            ["-f", "lavfi", "-i", "color=white:s=320x240:d=1", "-vf",
+             "scale=out_range=pc,format=yuvj420p", str(out)]
+        )  # fmt: skip
+        check = verify(out, legal=True).checks[0]
+        assert not check.passed and "brightness" in check.actual
+
+    def test_audio_only_counts_as_all_black(self, tmp_path: Path) -> None:
+        from vidfix import verify
+
+        out = tmp_path / "a.wav"
+        generate(out, duration="1")
+        assert not verify(out, no_black=True).passed

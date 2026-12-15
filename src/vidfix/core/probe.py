@@ -77,6 +77,16 @@ class MediaInfo(BaseModel):
     audio_track_count: int = 0
     timecode: str | None = None
     field_order: str | None = None
+    color_range: str | None = None
+    color_space: str | None = None
+    color_primaries: str | None = None
+    color_transfer: str | None = None
+
+    @property
+    def color(self) -> str:
+        """Matrix/primaries/transfer, e.g. ``bt709/bt709/bt709``."""
+        parts = (self.color_space, self.color_primaries, self.color_transfer)
+        return "/".join(part or "unknown" for part in parts)
 
     @property
     def fps_fraction(self) -> Fraction:
@@ -162,6 +172,10 @@ def parse_ffprobe_json(payload: str, path: str) -> MediaInfo:
             "field_order": _field_order(
                 FIELD_ORDERS.get(str(video.get("field_order"))), video.get("codec_name", "unknown")
             ),
+            "color_range": video.get("color_range"),
+            "color_space": video.get("color_space"),
+            "color_primaries": video.get("color_primaries"),
+            "color_transfer": video.get("color_transfer"),
         }
 
     duration = _first_float(fmt.get("duration"), (video or {}).get("duration")) or 0.0
@@ -220,6 +234,28 @@ _BANNER_AUDIO_RE = re.compile(
 _CHANNEL_LAYOUTS = {"mono": 1, "stereo": 2, "2.1": 3, "5.1": 6, "7.1": 8}
 
 
+COLOR_RANGES = frozenset({"tv", "pc"})
+_SHARED_COLOR_NAMES = frozenset({"bt709", "smpte170m", "smpte240m"})
+_COLOR_TRIPLE_RE = re.compile(r"^[\w-]+/[\w-]+/[\w-]+$")
+
+
+def _banner_color(qualifier: str) -> dict[str, str]:
+    """Range and matrix/primaries/transfer from a banner qualifier such as
+    ``tv, bt709, progressive`` (one name when all three match) or ``tv, a/b/c, top first``."""
+    found: dict[str, str] = {}
+    for part in (piece.strip() for piece in qualifier.split(",")):
+        if part in COLOR_RANGES:
+            found["color_range"] = part
+        elif _COLOR_TRIPLE_RE.match(part) or part in _SHARED_COLOR_NAMES:
+            space, primaries, transfer = part.split("/") if "/" in part else [part] * 3
+            found |= {
+                "color_space": space,
+                "color_primaries": primaries,
+                "color_transfer": transfer,
+            }
+    return found
+
+
 def parse_ffmpeg_banner(stderr: str, path: str) -> MediaInfo:
     """Build a :class:`MediaInfo` from the ``ffmpeg -i`` stderr banner (fallback path)."""
     video = _BANNER_VIDEO_RE.search(stderr)
@@ -255,6 +291,7 @@ def parse_ffmpeg_banner(stderr: str, path: str) -> MediaInfo:
             "field_order": _field_order(
                 _banner_field_order(video.group("qualifier") or ""), video.group("codec")
             ),
+            **_banner_color(video.group("qualifier") or ""),
         }
 
     container_m = _BANNER_INPUT_RE.search(stderr)

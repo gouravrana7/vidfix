@@ -20,8 +20,10 @@ from vidfix.core import matrix as matrix_mod
 from vidfix.core import presets as presets_mod
 from vidfix.core import probe as probe_mod
 from vidfix.core import verify as verify_mod
+from vidfix.core.countdown import COUNTDOWN_RANGE
 from vidfix.core.duration import NAMED_RESOLUTIONS, parse_duration, parse_fps, parse_resolution
 from vidfix.core.ffmpeg import ProgressCallback, ProgressEvent
+from vidfix.core.tracks import MOST_TRACKS
 from vidfix.exceptions import VidfixError
 
 app = typer.Typer(
@@ -89,6 +91,15 @@ StartTcOpt = Annotated[
 ]
 
 
+ToneLevelOpt = Annotated[
+    float | None,
+    typer.Option(
+        "--tone-level",
+        help="Line-up tone level in dBFS on every channel, -60 to 0 (default -18; SMPTE: -20).",
+    ),
+]
+
+
 def _interlaced(flag: bool | None, merged: dict[str, Any]) -> bool:
     """An explicit --interlaced/--progressive wins over the preset."""
     return flag if flag is not None else merged.get("interlaced") == "true"
@@ -129,6 +140,27 @@ _CHANNEL_NAMES = {
     6: "5.1 surround",
     8: "7.1 surround",
 }
+
+
+_COLOR_NAMES = {
+    "bt709": "HD standard",
+    "smpte170m": "SD standard",
+    "bt470bg": "SD standard (PAL)",
+    "bt2020nc": "UHD wide color",
+}
+_RANGE_NAMES = {"tv": "broadcast range", "pc": "full range"}
+
+
+def _color_words(info: probe_mod.MediaInfo) -> str:
+    """Plain words first: 'HD standard (bt709/bt709/bt709), broadcast range (tv)'."""
+    name = _COLOR_NAMES.get(info.color_space or "")
+    untagged = info.color == "unknown/unknown/unknown"
+    standard = "not tagged" if untagged else f"{name} ({info.color})" if name else info.color
+    if not info.color_range:
+        return standard
+    return (
+        f"{standard}, {_RANGE_NAMES.get(info.color_range, info.color_range)} ({info.color_range})"
+    )
 
 
 def _verify_table(title: str, result: verify_mod.VerifyResult) -> Table:
@@ -190,6 +222,7 @@ class _ProgressBar:
         "  vidfix generate -o tc.mov --fps 29.97 --start-tc 01:00:00;00 --timecode\n\n"
         "  vidfix generate -o xdcam.mxf --preset xdcam-1080i50 --start-tc 10:00:00:00\n\n"
         "  vidfix generate -o red.mp4 --pattern solid:red --audio none\n\n"
+        "  vidfix generate -o leader.mxf --duration 30s --countdown 10 --mono-tracks 8\n\n"
         "  vidfix generate -o tone.wav --duration 3s --audio-layout left\n\n"
         "  vidfix generate -o card.png --res 1080p --text 'SCENE 1'"
     )
@@ -223,7 +256,9 @@ def generate(
             "Default fits the container."
         ),
     ] = None,
-    audio: Annotated[str, typer.Option(help="Audio track: tone (440Hz), silence, none.")] = "tone",
+    audio: Annotated[
+        str, typer.Option(help="Audio track: tone (1 kHz line-up tone), silence, none.")
+    ] = "tone",
     audio_layout: Annotated[
         str | None,
         typer.Option("--audio-layout", help="Audio channels: mono, stereo, 5.1, 7.1, left, right."),
@@ -257,6 +292,32 @@ def generate(
     ] = None,
     start_tc: StartTcOpt = None,
     interlaced: InterlacedFlag = None,
+    tone_level: ToneLevelOpt = None,
+    slate: Annotated[
+        bool,
+        typer.Option(
+            "--slate",
+            help="Start with a 2-second card: name, date, start timecode, size, rate, scan.",
+        ),
+    ] = False,
+    countdown: Annotated[
+        int | None,
+        typer.Option(
+            min=COUNTDOWN_RANGE[0],
+            max=COUNTDOWN_RANGE[1],
+            help="Start with a countdown leader this many seconds long, with a pip each second "
+            f"({COUNTDOWN_RANGE[0]}-{COUNTDOWN_RANGE[1]}, e.g. 10).",
+        ),
+    ] = None,
+    mono_tracks: Annotated[
+        int | None,
+        typer.Option(
+            "--mono-tracks",
+            min=1,
+            max=MOST_TRACKS,
+            help="Sound as this many separate mono tracks (broadcast MXF usually has 8).",
+        ),
+    ] = None,
     open_: OpenFlag = False,
 ) -> None:
     """Create a synthetic test video with exact specs — no source file needed."""
@@ -286,6 +347,10 @@ def generate(
                 end=end,
                 start_tc=start_tc,
                 interlaced=_interlaced(interlaced, merged),
+                tone_level=tone_level,
+                slate=slate,
+                countdown=countdown,
+                mono_tracks=mono_tracks,
                 on_progress=on_progress,
             )
     except VidfixError as exc:
@@ -422,7 +487,7 @@ def convert(
     audio: Annotated[
         str,
         typer.Option(
-            help="Audio track: keep (source), tone (440Hz), silence, none.",
+            help="Audio track: keep (source), tone (1 kHz line-up tone), silence, none.",
         ),
     ] = "keep",
     no_audio: Annotated[
@@ -463,6 +528,7 @@ def convert(
     ] = False,
     start_tc: StartTcOpt = None,
     interlaced: InterlacedFlag = None,
+    tone_level: ToneLevelOpt = None,
     open_: OpenFlag = False,
 ) -> None:
     """Transform an existing video to exact specs (stream-copies when possible)."""
@@ -498,6 +564,7 @@ def convert(
                 timecode=timecode,
                 start_tc=start_tc,
                 interlaced=_interlaced(interlaced, merged),
+                tone_level=tone_level,
                 on_progress=on_progress,
             )
     except VidfixError as exc:
@@ -548,7 +615,9 @@ def format_cmd(
         "  vidfix verify out.mp4 --fps 60 --duration 30s --res 1280x720\n\n"
         "  vidfix verify out.mp4 --fps 29.97 --codec h264 --json\n\n"
         "  vidfix verify out.mxf --sample-rate 48000 --channels 2 --start-tc 01:00:00:00\n\n"
-        "  vidfix verify out.mxf --codec xdcam --pix-fmt yuv422p --field-order tff"
+        "  vidfix verify out.mxf --codec xdcam --pix-fmt yuv422p --field-order tff\n\n"
+        "  vidfix verify out.mxf --loudness -23 --color bt709 --range tv\n\n"
+        "  vidfix verify out.mxf --true-peak -1 --no-black --no-freeze --no-silence --legal"
     )
 )
 def verify(
@@ -591,6 +660,48 @@ def verify(
         str | None,
         typer.Option(help="Expected scan: progressive, tff (top field first), bff."),
     ] = None,
+    loudness: Annotated[
+        float | None,
+        typer.Option(
+            help="Expected loudness of the first audio track in LUFS "
+            "(EBU R128: -23; ATSC A/85: -24)."
+        ),
+    ] = None,
+    loudness_tolerance: Annotated[
+        float, typer.Option(help="Allowed loudness deviation in LU.")
+    ] = verify_mod.DEFAULT_LOUDNESS_TOLERANCE,
+    color: Annotated[
+        str | None,
+        typer.Option(help="Expected color standard: bt709 (HD) or smpte170m (SD)."),
+    ] = None,
+    color_range: Annotated[
+        str | None,
+        typer.Option("--range", help="Expected range: tv (broadcast, 16-235) or pc (full)."),
+    ] = None,
+    true_peak: Annotated[
+        float | None,
+        typer.Option(
+            "--true-peak",
+            help="Highest allowed sound peak on any track in dBTP (EBU R128: -1; ATSC A/85: -2).",
+        ),
+    ] = None,
+    no_black: Annotated[
+        bool, typer.Option("--no-black", help="Fail on a black picture lasting 0.5 s or more.")
+    ] = False,
+    no_freeze: Annotated[
+        bool, typer.Option("--no-freeze", help="Fail on a frozen picture lasting 2 s or more.")
+    ] = False,
+    no_silence: Annotated[
+        bool, typer.Option("--no-silence", help="Fail on silence lasting 1 s or more.")
+    ] = False,
+    legal: Annotated[
+        bool,
+        typer.Option(
+            "--legal",
+            help="Fail unless picture levels stay in broadcast range "
+            "(16-235; up to 1% of pixels per frame may stray).",
+        ),
+    ] = False,
     json_out: Annotated[
         bool, typer.Option("--json", help="Emit machine-readable JSON instead of a table.")
     ] = False,
@@ -598,13 +709,16 @@ def verify(
     """Assert a file matches specs; exit 0 on pass, 1 on fail (designed for CI)."""
     specs = (
         *(fps, duration, res, codec, channels, sample_rate),
-        *(audio_tracks, pix_fmt, start_tc, field_order),
+        *(audio_tracks, pix_fmt, start_tc, field_order, loudness, color, color_range),
+        *(true_peak, no_black or None, no_freeze or None, no_silence or None, legal or None),
     )
     if all(spec is None for spec in specs):
         _fail(
             ValueError(
                 "Nothing to verify: pass at least one of --fps/--duration/--res/--codec/"
-                "--channels/--sample-rate/--audio-tracks/--pix-fmt/--start-tc/--field-order."
+                "--channels/--sample-rate/--audio-tracks/--pix-fmt/--start-tc/--field-order/"
+                "--loudness/--color/--range/--true-peak/--no-black/--no-freeze/--no-silence/"
+                "--legal."
             )
         )
     try:
@@ -622,6 +736,15 @@ def verify(
             pix_fmt=pix_fmt,
             start_tc=start_tc,
             field_order=field_order,
+            loudness=loudness,
+            loudness_tolerance=loudness_tolerance,
+            color=color,
+            color_range=color_range,
+            true_peak=true_peak,
+            no_black=no_black,
+            no_freeze=no_freeze,
+            no_silence=no_silence,
+            legal=legal,
         )
     except VidfixError as exc:
         _fail(exc)
@@ -675,6 +798,8 @@ def probe(
         )
         if info.field_order:
             table.add_row("scan", _SCAN_NAMES.get(info.field_order, info.field_order))
+        if info.color_space or info.color_range:
+            table.add_row("color standard", _color_words(info))
     table.add_row("bitrate", f"{info.bitrate // 1000} kb/s" if info.bitrate else "-")
     if info.timecode:
         table.add_row("start timecode", info.timecode)

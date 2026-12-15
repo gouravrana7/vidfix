@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+from datetime import date
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
@@ -44,6 +45,80 @@ PAN_LAYOUTS: dict[str, str] = {"left": "pan=stereo|FL=c0", "right": "pan=stereo|
 AUDIO_EXTENSIONS = AUDIO_EXTS
 
 SAMPLE_RATE = 48000
+
+TONE_HZ = 1000
+DEFAULT_TONE_LEVEL = -18.0
+TONE_LEVEL_RANGE = (-60.0, 0.0)
+
+SLATE_SECONDS = 2.0
+
+HD_HEIGHT = 720
+
+
+def color_vf(height: int) -> str:
+    """Tag video as HD standard (BT.709) from 720 lines up, SD standard (SMPTE 170M) below."""
+    std, matrix = ("bt709", "bt709") if height >= HD_HEIGHT else ("smpte170m", "bt601")
+    return (
+        f"scale=out_color_matrix={matrix}:out_range=tv,"
+        f"setparams=colorspace={std}:color_primaries={std}:color_trc={std}:range=tv"
+    )
+
+
+BT709_VF = color_vf(HD_HEIGHT)
+
+
+def check_tone_level(level: float) -> float:
+    """Line-up tone level in dBFS (peak of the sine), -60 to 0."""
+    low, high = TONE_LEVEL_RANGE
+    if not low <= level <= high:
+        raise InvalidSpecError(
+            f"Tone level {level:g} dBFS is out of range; use {low:g} to {high:g} "
+            "(e.g. -18 for EBU, -20 for SMPTE)."
+        )
+    return level
+
+
+def tone_source(duration: float, level: float | None = None, layout: str | None = None) -> str:
+    """Lavfi source for a 1 kHz line-up tone with every channel at ``level`` dBFS.
+
+    One expression per channel, so stereo/5.1/7.1 don't lose level to an upmix.
+    """
+    amplitude = 10 ** (check_tone_level(DEFAULT_TONE_LEVEL if level is None else level) / 20)
+    name = layout if layout in AUDIO_LAYOUTS else "mono"
+    expr = f"{amplitude:.6f}*sin(2*PI*{TONE_HZ}*t)"
+    channels = "|".join([expr] * AUDIO_LAYOUTS[name])
+    return f"aevalsrc={channels}:c={name}:s={SAMPLE_RATE}:d={duration}"
+
+
+def slate_text(
+    name: str,
+    res: Resolution,
+    fps: Fraction,
+    start_tc: str | None,
+    interlaced: bool,
+    day: str,
+) -> str:
+    """The lines a slate card shows: name, date, start timecode, size / rate / scan."""
+    scan = "interlaced (top field first)" if interlaced else "progressive"
+    return "\n".join(
+        [
+            name,
+            day,
+            f"TC {start_tc or '00:00:00:00'}",
+            f"{res} / {float(fps):.5g} fps / {scan}",
+        ]
+    )
+
+
+def slate_filter(textfile: str, duration: float, font: str | None) -> str:
+    """Black card with the slate text for the first SLATE_SECONDS (or the whole clip)."""
+    from vidfix.core.caption import caption_filter
+
+    end = min(SLATE_SECONDS, duration)
+    enable = f"enable='lt(t,{end})'"
+    card = f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:{enable}"
+    text = caption_filter(textfile, position="center", size="h/14", font=font)
+    return f"{card},{text}:{enable}"
 
 
 def validate_layout(layout: str | None, output: str | None = None) -> None:
@@ -226,6 +301,29 @@ def timecode_filter(
     )
 
 
+def _check_countdown(seconds: int, duration: float, image: bool, slate_vf: str | None) -> None:
+    from vidfix.core.countdown import check_countdown
+
+    if image:
+        raise InvalidSpecError("A countdown needs a moving video or sound, not a picture.")
+    if slate_vf:
+        raise InvalidSpecError("Pick a slate or a countdown, not both.")
+    check_countdown(seconds, duration)
+
+
+def _check_tracks(count: int, output: str, audio: str, layout: str | None, image: bool) -> None:
+    from vidfix.core.tracks import check_mono_tracks
+
+    if layout is not None:
+        raise InvalidSpecError("--mono-tracks makes separate mono tracks; drop --audio-layout.")
+    if image or audio == "none":
+        raise InvalidSpecError(
+            "Separate mono tracks need sound: use --audio tone or silence, and a video "
+            "or audio output (not a picture)."
+        )
+    check_mono_tracks(count, output)
+
+
 def build_generate_args(
     output: str,
     fps: Fraction,
@@ -241,13 +339,22 @@ def build_generate_args(
     caption_vf: str | None = None,
     start_tc: str | None = None,
     interlaced: bool = False,
+    tone_level: float | None = None,
+    slate_vf: str | None = None,
+    countdown: int | None = None,
+    mono_tracks: int | None = None,
 ) -> list[str]:
     """Pure builder for the FFmpeg argument list (after base flags).
 
-    ``interlaced`` writes top-field-first interlaced video (e.g. 1080i).
+    ``interlaced`` writes top-field-first interlaced video (e.g. 1080i). HD video (720
+    lines and up) is written as BT.709, broadcast range. ``slate_vf`` is a built slate.
+    ``countdown`` opens with a leader of that many seconds; ``mono_tracks`` writes that many
+    separate mono audio tracks instead of one track.
     """
     if audio not in AUDIO_MODES:
         raise InvalidSpecError(f"Unknown audio mode {audio!r}; expected one of: {AUDIO_MODES}.")
+    if tone_level is not None and audio != "tone":
+        raise InvalidSpecError("--tone-level sets the tone; it needs --audio tone.")
     validate_layout(layout, output)
     codec = codec or default_codec_for(output)
     suffix = Path(output).suffix.lower()
@@ -261,6 +368,12 @@ def build_generate_args(
         raise InvalidSpecError("Timecode needs a moving video; a picture has only one frame.")
     if interlaced and (audio_only or image):
         raise InvalidSpecError("Interlaced output needs a moving video, not audio or a picture.")
+    if slate_vf and (audio_only or image):
+        raise InvalidSpecError("A slate needs a moving video, not audio or a picture.")
+    if countdown is not None:
+        _check_countdown(countdown, duration, image, slate_vf)
+    if mono_tracks is not None:
+        _check_tracks(mono_tracks, output, audio, layout, image)
     if image:
         audio = "none"
     if not audio_only and not image:
@@ -275,22 +388,32 @@ def build_generate_args(
         drop_frame = check_start_tc(start_tc, fps, output, drop_frame)
 
     args = [] if audio_only else ["-f", "lavfi", "-i", video_source(pattern, fps, duration, res)]
-    if audio == "tone":
-        args += [
-            "-f",
-            "lavfi",
-            "-i",
-            f"sine=frequency=440:sample_rate={SAMPLE_RATE}:duration={duration}",
-        ]
+    if mono_tracks is not None:
+        from vidfix.core.tracks import mono_track_args
+
+        inputs, maps = mono_track_args(
+            mono_tracks, 0 if audio_only else 1, audio == "tone", tone_level, duration
+        )
+        args += [*inputs, *([] if audio_only else ["-map", "0:v"]), *maps]
+    elif audio == "tone":
+        args += ["-f", "lavfi", "-i", tone_source(duration, tone_level, layout)]
     elif audio == "silence":
         args += ["-f", "lavfi", "-i", f"anullsrc=r={SAMPLE_RATE}:cl=mono"]
 
     if not audio_only:
         vf = []
+        if countdown is not None:
+            from vidfix.core.countdown import countdown_video_filter
+
+            vf.append(countdown_video_filter(countdown, font))
         if timecode:
             vf.append(timecode_filter(fps, font, drop_frame, start_tc))
         if caption_vf:
             vf.append(caption_vf)
+        if slate_vf:
+            vf.append(slate_vf)
+        if not image:
+            vf.append(color_vf(res.height))
         if interlaced:
             vf.append("setfield=tff")
         if vf:
@@ -308,12 +431,18 @@ def build_generate_args(
     if audio == "none":
         args += ["-an"]
     else:
-        if not audio_only:
-            args += audio_codec_args(output)
+        channels = 1 if mono_tracks is not None else AUDIO_LAYOUTS.get(layout or "")
+        if not audio_only or suffix == ".wav":
+            args += audio_codec_args(output, channels)
         if layout in AUDIO_LAYOUTS:
             args += ["-ac", str(AUDIO_LAYOUTS[layout])]
-        elif layout in PAN_LAYOUTS:
-            args += ["-af", PAN_LAYOUTS[layout]]
+        af = [PAN_LAYOUTS[layout]] if layout in PAN_LAYOUTS else []
+        if countdown is not None:
+            from vidfix.core.countdown import countdown_audio_filter
+
+            af.append(countdown_audio_filter(countdown, SAMPLE_RATE, tone_level))
+        if af:
+            args += ["-af", ",".join(af)]
     if start_tc is not None:
         args += ["-timecode", start_tc]
     args += [output] if image else ["-t", f"{duration}", output]
@@ -339,20 +468,45 @@ def generate(
     end: float | None = None,
     start_tc: str | None = None,
     interlaced: bool = False,
+    tone_level: float | None = None,
+    slate: bool = False,
+    countdown: int | None = None,
+    mono_tracks: int | None = None,
     runner: FFmpegRunner | None = None,
     on_progress: ProgressCallback | None = None,
 ) -> Path:
-    """Generate a synthetic test video matching the given specs exactly."""
+    """Generate a synthetic test video matching the given specs exactly.
+
+    ``tone_level`` sets the 1 kHz line-up tone in dBFS (default -18); ``slate`` shows a
+    card with the name, date, start timecode and format for the first two seconds.
+    ``countdown`` opens with a leader of that many seconds (numbers and a pip each second);
+    ``mono_tracks`` writes that many separate mono audio tracks (8 is the broadcast norm).
+    """
     from vidfix.core.caption import caption_filter, validate_color, write_caption_file
     from vidfix.core.formats import VIDEO_EXTS, prepare_output, validate_output_ext
 
     validate_output_ext(str(output), VIDEO_EXTS | AUDIO_EXTS | IMAGE_EXTS)
     out = Path(output)
     runner = runner or FFmpegRunner()
-    if timecode or text:
+    on_video = (countdown is not None or slate) and out.suffix.lower() in VIDEO_EXTS
+    if timecode or text or on_video:
         runner = drawtext_runner(runner)
 
+    fps_value, duration_value, res_value = (
+        parse_fps(fps),
+        parse_duration(duration),
+        parse_resolution(res),
+    )
     textfile = write_caption_file(text) if text else None
+    slatefile = (
+        write_caption_file(
+            slate_text(
+                out.stem, res_value, fps_value, start_tc, interlaced, date.today().isoformat()
+            )
+        )
+        if slate
+        else None
+    )
     try:
         caption_vf = (
             caption_filter(
@@ -369,25 +523,30 @@ def generate(
         )
         args = build_generate_args(
             output=str(out),
-            fps=parse_fps(fps),
-            duration=parse_duration(duration),
-            res=parse_resolution(res),
+            fps=fps_value,
+            duration=duration_value,
+            res=res_value,
             pattern=pattern,
             codec=codec,
             audio=audio,
             layout=layout,
             timecode=timecode,
             drop_frame=drop_frame,
-            font=find_font() if timecode else None,
+            font=find_font() if timecode or on_video else None,
             caption_vf=caption_vf,
             start_tc=start_tc,
             interlaced=interlaced,
+            tone_level=tone_level,
+            slate_vf=slate_filter(slatefile, duration_value, find_font()) if slatefile else None,
+            countdown=countdown,
+            mono_tracks=mono_tracks,
         )
         if text:
             validate_color(color, runner)
         prepare_output(out)
         runner.run(args, on_progress=on_progress)
     finally:
-        if textfile is not None:
-            Path(textfile).unlink(missing_ok=True)
+        for temp in (textfile, slatefile):
+            if temp is not None:
+                Path(temp).unlink(missing_ok=True)
     return out

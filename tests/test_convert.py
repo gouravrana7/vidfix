@@ -8,6 +8,7 @@ import pytest
 
 from vidfix.core.convert import build_convert_plan
 from vidfix.core.duration import Resolution
+from vidfix.core.generate import BT709_VF, color_vf
 from vidfix.core.probe import AudioInfo, MediaInfo
 from vidfix.exceptions import InvalidSpecError
 
@@ -86,7 +87,7 @@ class TestBroadcastConvert:
         pal = source().model_copy(update={"fps": "25"})
         p = build_convert_plan("in.mp4", "out.mp4", pal, duration=5.0, interlaced=True)
         assert not p.stream_copy
-        assert p.args[p.args.index("-vf") + 1] == "setfield=tff"
+        assert p.args[p.args.index("-vf") + 1] == f"{BT709_VF},setfield=tff"
 
     def test_interlaced_refused_in_mkv(self) -> None:
         with pytest.raises(InvalidSpecError, match="Interlaced"):
@@ -188,12 +189,12 @@ class TestExtend:
         p = build_convert_plan(
             "in.mp4", "out.mp4", source(duration=10.0), duration=25.0, extend_mode="loop"
         )
-        assert p.args[p.args.index("-vf") + 1] == "fps=fps=30"
+        assert p.args[p.args.index("-vf") + 1] == f"fps=fps=30,{BT709_VF}"
 
     def test_loop_unknown_source_rate_adds_no_filter(self) -> None:
         src = source(duration=10.0).model_copy(update={"fps": "0"})
         p = build_convert_plan("in.mp4", "out.mp4", src, duration=25.0, extend_mode="loop")
-        assert "-vf" not in p.args
+        assert p.args[p.args.index("-vf") + 1] == BT709_VF
 
     def test_loop_with_fps_sets_rate_once(self) -> None:
         p = build_convert_plan(
@@ -204,7 +205,7 @@ class TestExtend:
             duration=25.0,
             extend_mode="loop",
         )
-        assert p.args[p.args.index("-vf") + 1] == "fps=fps=60"
+        assert p.args[p.args.index("-vf") + 1] == f"fps=fps=60,{BT709_VF}"
 
     def test_bad_extend_mode(self) -> None:
         with pytest.raises(InvalidSpecError):
@@ -218,7 +219,7 @@ class TestAudio:
 
     def test_audio_tone_maps_sine(self) -> None:
         p = build_convert_plan("in.mp4", "out.mp4", source(), audio_tone=True)
-        assert any("sine=frequency=440:sample_rate=48000" in a for a in p.args)
+        assert any(a.startswith("aevalsrc=0.125893*sin(2*PI*1000*t):c=mono") for a in p.args)
         assert "0:v" in p.args and "1:a" in p.args
 
     def test_audio_silence_maps_anullsrc_and_shortest(self) -> None:
@@ -325,3 +326,81 @@ class TestInterlacedRatesConvert:
         info = source(codec="mpeg2video").model_copy(update={"fps": str(parse_fps("23.98"))})
         p = build_convert_plan("in.mxf", "x.mxf", info, codec="xdcam")
         assert p.args[p.args.index("-g") + 1] == "15"
+
+
+class TestConvertToneLevel:
+    @pytest.mark.parametrize(
+        ("level", "amplitude"), [(None, "0.125893"), (-20, "0.100000"), (0, "1.000000")]
+    )
+    def test_level_reaches_tone(self, level: float | None, amplitude: str) -> None:
+        p = build_convert_plan("in.mp4", "o.mp4", source(), audio_tone=True, tone_level=level)
+        assert any(a.startswith(f"aevalsrc={amplitude}*sin(2*PI*1000*t)") for a in p.args)
+
+    @pytest.mark.parametrize(("layout", "channels"), [("stereo", 2), ("5.1", 6), (None, 1)])
+    def test_layout_puts_tone_on_every_channel(self, layout: str | None, channels: int) -> None:
+        p = build_convert_plan("in.mp4", "o.mp4", source(), audio_tone=True, layout=layout)
+        tone = next(a for a in p.args if a.startswith("aevalsrc="))
+        assert tone.split(":", 1)[0].count("sin(") == channels
+
+    def test_level_without_tone_refused(self) -> None:
+        with pytest.raises(InvalidSpecError, match="needs --audio tone"):
+            build_convert_plan("in.mp4", "o.mp4", source(), tone_level=-20)
+
+    def test_bad_level_refused(self) -> None:
+        with pytest.raises(InvalidSpecError, match="out of range"):
+            build_convert_plan("in.mp4", "o.mp4", source(), audio_tone=True, tone_level=3)
+
+    @pytest.mark.parametrize(
+        ("channels", "layout", "tone", "kbps"),
+        [(6, None, False, "384k"), (2, None, False, "128k"), (None, None, False, "128k"),
+         (6, "stereo", False, "128k"), (6, None, True, "128k"), (2, "5.1", True, "384k")],
+    )  # fmt: skip
+    def test_aac_bitrate_follows_channels(
+        self, channels: int | None, layout: str | None, tone: bool, kbps: str
+    ) -> None:
+        info = source().model_copy(update={"audio": AudioInfo(codec="aac", channels=channels)})
+        p = build_convert_plan(
+            "in.mp4", "o.mp4", info, res=Resolution(640, 360), layout=layout, audio_tone=tone
+        )
+        assert p.args[p.args.index("-b:a") + 1] == kbps
+
+
+class TestConvertColor:
+    @pytest.mark.parametrize(
+        ("res", "src_height", "std"),
+        [(None, 1080, "bt709"), (None, 720, "bt709"), (None, 576, "smpte170m"),
+         (Resolution(640, 360), 1080, "smpte170m"), (Resolution(1920, 1080), 360, "bt709"),
+         (Resolution(1280, 720), 480, "bt709"), (Resolution(720, 576), 720, "smpte170m")],
+    )  # fmt: skip
+    def test_output_height_picks_standard(
+        self, res: Resolution | None, src_height: int, std: str
+    ) -> None:
+        info = source().model_copy(update={"height": src_height})
+        p = build_convert_plan("in.mp4", "o.mp4", info, res=res)
+        vf = p.args[p.args.index("-vf") + 1]
+        assert f"colorspace={std}:color_primaries={std}:color_trc={std}:range=tv" in vf
+
+    @pytest.mark.parametrize(
+        ("space", "primaries", "transfer"),
+        [(None, "bt2020", "smpte2084"), (None, "bt2020", "arib-std-b67"),
+         (None, "smpte432", "bt709"), ("bt2020nc", None, None)],
+    )  # fmt: skip
+    def test_wide_color_source_keeps_its_tags(
+        self, space: str | None, primaries: str | None, transfer: str | None
+    ) -> None:
+        info = source().model_copy(
+            update={"color_space": space, "color_primaries": primaries, "color_transfer": transfer}
+        )
+        p = build_convert_plan("in.mp4", "o.mp4", info, fps=Fraction(25))
+        vf = p.args[p.args.index("-vf") + 1]
+        assert "setparams" not in vf and "out_color_matrix" not in vf
+
+    def test_stream_copy_trim_untouched(self) -> None:
+        p = build_convert_plan("in.mp4", "o.mp4", source(), duration=5.0)
+        assert p.stream_copy and "-vf" not in p.args
+
+    @pytest.mark.parametrize(
+        ("height", "matrix"), [(1080, "bt709"), (720, "bt709"), (719, "bt601"), (480, "bt601")]
+    )
+    def test_color_vf(self, height: int, matrix: str) -> None:
+        assert color_vf(height).startswith(f"scale=out_color_matrix={matrix}:out_range=tv,")

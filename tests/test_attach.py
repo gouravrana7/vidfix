@@ -10,6 +10,11 @@ from vidfix.exceptions import InvalidSpecError
 
 
 class TestBuildAttachArgs:
+    @pytest.mark.parametrize(("channels", "kbps"), [(None, "128k"), (8, "512k")])
+    def test_aac_bitrate_follows_channels(self, channels: int | None, kbps: str) -> None:
+        args = build_attach_args("v.mp4", "out.mp4", audios=["a.wav"], channels=channels)
+        assert args[args.index("-b:a") + 1] == kbps
+
     def test_audio_only(self) -> None:
         args = build_attach_args("v.mp4", "out.mp4", audios=["a.m4a"], video_codec="h264")
         assert args[:2] == ["-i", "v.mp4"]

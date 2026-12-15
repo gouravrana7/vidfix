@@ -483,3 +483,42 @@ class TestBannerPrintedRate:
     def test_2398_reads_as_exact_23976(self) -> None:
         banner = FFMPEG_BANNER.replace("29.97 fps, 29.97 tbr", "23.98 fps, 23.98 tbr")
         assert parse_ffmpeg_banner(banner, "clip.mxf").fps == "24000/1001"
+
+
+def _banner_with(qualifier: str) -> str:
+    return FFMPEG_BANNER.replace("yuv420p(progressive)", f"yuv420p({qualifier})")
+
+
+class TestColor:
+    @pytest.mark.parametrize(
+        ("qualifier", "color", "color_range"),
+        [("tv, bt709, progressive", "bt709/bt709/bt709", "tv"),
+         ("tv, bt709, top first", "bt709/bt709/bt709", "tv"),
+         ("tv, bt470bg/unknown/unknown, progressive", "bt470bg/unknown/unknown", "tv"),
+         ("pc, smpte170m, progressive", "smpte170m/smpte170m/smpte170m", "pc"),
+         ("tv, bt2020nc/bt2020/smpte2084, progressive", "bt2020nc/bt2020/smpte2084", "tv"),
+         ("tv, progressive", "unknown/unknown/unknown", "tv"),
+         ("bt709", "bt709/bt709/bt709", None),
+         ("progressive", "unknown/unknown/unknown", None),
+         ("tv, bt709, top coded first (swapped)", "bt709/bt709/bt709", "tv")],
+    )  # fmt: skip
+    def test_banner(self, qualifier: str, color: str, color_range: str | None) -> None:
+        info = parse_ffmpeg_banner(_banner_with(qualifier), "clip.mp4")
+        assert (info.color, info.color_range) == (color, color_range)
+
+    def test_banner_field_order_still_read(self) -> None:
+        info = parse_ffmpeg_banner(_banner_with("tv, bt709, top first"), "clip.mp4")
+        assert info.field_order == "tff"
+
+    def test_ffprobe_json(self) -> None:
+        payload = FFPROBE_JSON.replace(
+            '"pix_fmt": "yuv420p",',
+            '"pix_fmt": "yuv420p", "color_range": "tv", "color_space": "bt709", '
+            '"color_primaries": "bt709", "color_transfer": "bt709",',
+        )
+        info = parse_ffprobe_json(payload, "clip.mp4")
+        assert (info.color, info.color_range) == ("bt709/bt709/bt709", "tv")
+
+    def test_ffprobe_json_untagged(self) -> None:
+        info = parse_ffprobe_json(FFPROBE_JSON, "clip.mp4")
+        assert (info.color, info.color_range) == ("unknown/unknown/unknown", None)

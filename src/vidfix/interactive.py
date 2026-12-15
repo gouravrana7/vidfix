@@ -38,6 +38,7 @@ from vidfix.core.capabilities import (
     validate_xdcam,
 )
 from vidfix.core.caption import POSITIONS, validate_color
+from vidfix.core.countdown import check_countdown
 from vidfix.core.duration import (
     DROP_FRAME_RATES,
     Resolution,
@@ -53,9 +54,13 @@ from vidfix.core.generate import (
     DROP_FRAME_TC_RATES,
     TIMECODE_EXTS,
     check_start_tc,
+    check_tone_level,
 )
 from vidfix.core.presets import get_preset, load_presets
 from vidfix.core.probe import MediaInfo, probe
+from vidfix.core.tracks import check_mono_tracks
+from vidfix.core.verify import COLOR_CHOICES as COLOR_STANDARDS
+from vidfix.core.verify import RANGE_CHOICES
 from vidfix.exceptions import InvalidSpecError, VidfixError
 
 console = Console()
@@ -438,9 +443,16 @@ def ask_broadcast(
     preset: dict[str, str],
     size: Resolution | None = None,
     progressive: bool = False,
+    slate: bool = False,
+    tone: bool = False,
+    duration: float = 5.0,
+    audio: bool = False,
 ) -> list[str]:
     """Optional broadcast flags: interlaced (unless the preset or the user's earlier
-    progressive choice settles it) and the file's start timecode."""
+    progressive choice settles it), the file's start timecode, a slate or else a
+    countdown (``slate``: the flow can make one; the countdown must end before
+    ``duration``), separate mono tracks (``audio``: the video has sound) and the tone
+    level (``tone``: the audio is a tone)."""
     ext = Path(output).suffix.lower()
     effective = codec or preset.get("codec") or default_codec_for(output)
     rate = parse_fps(fps)
@@ -452,8 +464,8 @@ def ask_broadcast(
         and rate in INTERLACED_FPS
     )
     can_tc = ext in TIMECODE_EXTS
-    if not (can_interlace or can_tc) or not confirm(
-        "Broadcast extras? (interlaced, start timecode)"
+    if not (can_interlace or can_tc or slate or tone) or not confirm(
+        "Broadcast extras? (interlaced, start timecode, slate, tone level)"
     ):
         return []
     flags = ["--interlaced"] if can_interlace and confirm("Interlaced? (top field first)") else []
@@ -466,7 +478,59 @@ def ask_broadcast(
             [f"{hour}:00:00{sep}00" for hour in ("00", "01", "10")],
         )
         flags += _opt("--start-tc", start_tc)
-    return flags
+    if slate and confirm("Slate at the start? (2 s card: name, date, timecode)"):
+        flags.append("--slate")
+    elif slate:
+        seconds = ask_spec(
+            "Countdown at the start? (leader with pips)",
+            _whole(lambda n: check_countdown(n, duration)),
+            ["10", "5", "3"],
+        )
+        flags += _opt("--countdown", seconds)
+    if audio and ext in MONO_TRACK_EXTS:
+        tracks = ask_spec(
+            "Separate mono tracks? (MXF uses 8)",
+            _whole(lambda n: check_mono_tracks(n, output)),
+            ["8", "4"],
+        )
+        flags += _opt("--mono-tracks", tracks)
+    return flags + ask_tone_level(tone)
+
+
+MONO_TRACK_EXTS = frozenset({".mxf", ".mov", ".mkv"})
+
+
+def _whole(check: Callable[[int], object]) -> Callable[[str], int]:
+    """Parser for a whole number that ``check`` then accepts."""
+
+    def parse(raw: str) -> int:
+        try:
+            number = int(raw)
+        except ValueError:
+            raise InvalidSpecError(f"{raw!r} is not a whole number; type one like 8.") from None
+        check(number)
+        return number
+
+    return parse
+
+
+TONE_LEVEL_OPTIONS = ["-18", "-20"]
+
+
+def _tone_level(raw: str) -> float:
+    try:
+        level = float(raw)
+    except ValueError:
+        raise InvalidSpecError(f"{raw!r} is not a level; type a number like -18.") from None
+    return check_tone_level(level)
+
+
+def ask_tone_level(tone: bool = True) -> list[str]:
+    """Tone level menu (-18 EBU / -20 SMPTE / own); skip keeps the -18 default."""
+    if not tone:
+        return []
+    level = ask_spec("Tone level in dBFS", _tone_level, TONE_LEVEL_OPTIONS)
+    return _opt("--tone-level", level)
 
 
 XDCAM_RATES = frozenset().union(*XDCAM_FPS.values())
@@ -772,7 +836,7 @@ def convert_flow() -> list[str]:
         else choose("Audio channels", ["keep", *_layout_choices(output)], default="keep")
     )
     caption = ask_caption_flags()
-    broadcast = ask_broadcast(output, codec, rate, pd, size, bool(scan))
+    broadcast = ask_broadcast(output, codec, rate, pd, size, bool(scan), tone=audio == "tone")
     timecode = confirm("Burn in a running timecode?")
     return [
         "convert", source,
@@ -795,9 +859,10 @@ def audio_flow() -> list[str]:
     audio = choose("Audio", ["tone", "silence"], default="tone")
     layout = choose("Audio channels", _layout_choices(output), default="stereo")
     duration = ask_spec("Duration", parse_duration, DURATION_OPTIONS, default="5s")
+    level = ask_tone_level(audio == "tone")
     return [
         "generate", *_opt("--audio", None if audio == "tone" else audio),
-        *_opt("--audio-layout", layout), *_opt("--duration", duration), "-o", output,
+        *_opt("--audio-layout", layout), *_opt("--duration", duration), *level, "-o", output,
     ]  # fmt: skip
 
 
@@ -862,13 +927,17 @@ def generate_flow() -> list[str]:
         else choose("Audio channels", _layout_choices(output), default="stereo")
     )
     caption = ask_caption_flags()
-    broadcast = ask_broadcast(output, codec, rate, pd, size, bool(scan))
+    broadcast = ask_broadcast(
+        output, codec, rate, pd, size, bool(scan), slate=True, tone=audio == "tone",
+        duration=parse_duration(duration or pd.get("duration") or "5s"), audio=audio != "none",
+    )  # fmt: skip
     timecode = confirm("Burn in frame counter/timestamp?")
     return [
         "generate", "--pattern", pattern,
         *_opt("--preset", preset), *_opt("--fps", fps), *_opt("--duration", duration),
         *_opt("--codec", codec),
-        *_opt("--audio", None if audio == "tone" else audio), *_opt("--audio-layout", layout),
+        *_opt("--audio", None if audio == "tone" else audio),
+        *_opt("--audio-layout", None if "--mono-tracks" in broadcast else layout),
         *_opt("--res", res), *caption, *scan, *broadcast,
         *(["--timecode"] if timecode else []), "-o", output,
     ]  # fmt: skip
@@ -942,13 +1011,74 @@ def verify_flow() -> list[str]:
         fps = ask_spec("Expected fps", parse_fps, FPS_OPTIONS)
         duration = ask_spec("Expected duration", parse_duration, DURATION_OPTIONS)
         res = ask_spec("Expected resolution", parse_resolution, RES_OPTIONS)
-        if fps or duration or res:
+        broadcast = ask_broadcast_checks()
+        if fps or duration or res or broadcast:
             break
-        console.print("[red]Give at least one thing to check (fps, duration, or resolution).[/red]")
+        console.print(
+            "[red]Give at least one thing to check (fps, duration, resolution, "
+            "or a broadcast check).[/red]"
+        )
     return [
         "verify", source,
-        *_opt("--fps", fps), *_opt("--duration", duration), *_opt("--res", res),
+        *_opt("--fps", fps), *_opt("--duration", duration), *_opt("--res", res), *broadcast,
     ]  # fmt: skip
+
+
+LOUDNESS_OPTIONS = ["-23", "-24"]
+
+
+def _loudness(raw: str) -> float:
+    try:
+        return float(raw)
+    except ValueError:
+        raise InvalidSpecError(f"{raw!r} is not a loudness; type a number like -23.") from None
+
+
+def ask_broadcast_checks() -> list[str]:
+    """Optional verify checks behind one yes/no: loudness, color standard, range, true
+    peak, dead stretches (black / frozen / silent) and legal picture levels."""
+    if not confirm("Broadcast checks? (loudness, color, peaks, levels)"):
+        return []
+    loudness = ask_spec("Expected loudness in LUFS (-23 EBU, -24 US)", _loudness, LOUDNESS_OPTIONS)
+    color = ask_spec("Expected color standard", _choice(COLOR_STANDARDS), list(COLOR_STANDARDS))
+    color_range = ask_spec("Expected range", _choice(RANGE_CHOICES), list(RANGE_CHOICES))
+    peak = ask_spec("Highest true peak in dBTP (-1 EBU, -2 US)", _loudness, TRUE_PEAK_OPTIONS)
+    dead = choose(
+        "Fail on dead stretches?", list(DEAD_STRETCHES), default="no", hints=DEAD_STRETCH_HINTS
+    )
+    legal = confirm("Picture levels broadcast-legal? (16-235)")
+    return [
+        *_opt("--loudness", loudness), *_opt("--color", color), *_opt("--range", color_range),
+        *_opt("--true-peak", peak), *DEAD_STRETCHES[dead], *(["--legal"] if legal else []),
+    ]  # fmt: skip
+
+
+TRUE_PEAK_OPTIONS = ["-1", "-2"]
+
+DEAD_STRETCHES = {
+    "no": [],
+    "all": ["--no-black", "--no-freeze", "--no-silence"],
+    "black": ["--no-black"],
+    "frozen": ["--no-freeze"],
+    "silent": ["--no-silence"],
+}
+
+DEAD_STRETCH_HINTS = {
+    "no": "don't check",
+    "all": "black, frozen and silent",
+    "black": "black picture 0.5 s or more",
+    "frozen": "frozen picture 2 s or more",
+    "silent": "silence 1 s or more",
+}
+
+
+def _choice(allowed: tuple[str, ...]) -> Callable[[str], str]:
+    def parse(raw: str) -> str:
+        if raw not in allowed:
+            raise InvalidSpecError(f"Expected one of: {', '.join(allowed)}.")
+        return raw
+
+    return parse
 
 
 def probe_flow() -> list[str]:
@@ -976,7 +1106,11 @@ FLOWS: dict[str, Callable[[], list[str]]] = {
 
 
 SWITCHES = frozenset(
-    {"--timecode", "--burn", "--smooth", "--precise", "--stretch", "--interlaced", "--progressive"}
+    {
+        *("--timecode", "--burn", "--smooth", "--precise", "--stretch"),
+        *("--interlaced", "--progressive", "--slate"),
+        *("--no-black", "--no-freeze", "--no-silence", "--legal"),
+    }
 )
 
 READ_ONLY = frozenset({"verify", "info"})
@@ -994,6 +1128,19 @@ SUMMARY_NAMES = {
     "audio layout": "audio channels",
     "extend mode": "if longer",
     "start tc": "start timecode",
+    "countdown": "countdown (s)",
+    "mono tracks": "separate mono tracks",
+}
+
+
+VERIFY_NAMES = {
+    "color": "color standard",
+    "res": "resolution",
+    "true peak": "highest true peak (dBTP)",
+    "no black": "fail on black",
+    "no freeze": "fail on frozen picture",
+    "no silence": "fail on silence",
+    "legal": "broadcast-legal levels",
 }
 
 
@@ -1006,12 +1153,12 @@ def summary(argv: list[str]) -> Panel:
     i = 0
     while i < len(rest):
         token = rest[i]
+        names = VERIFY_NAMES if argv[0] == "verify" else SUMMARY_NAMES
+        name = token.lstrip("-").replace("-", " ")
         if token in SWITCHES:
-            table.add_row(token.lstrip("-"), "yes")
+            table.add_row(names.get(name, token.lstrip("-")), "yes")
         elif token.startswith("-"):
-            name = token.lstrip("-").replace("-", " ")
-            name = SUMMARY_NAMES.get(name, name)
-            table.add_row(name, rest[i + 1])
+            table.add_row(names.get(name, name), rest[i + 1])
             i += 1
         else:
             table.add_row("input", token)

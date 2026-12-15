@@ -51,11 +51,13 @@ def build_attach_args(
     subs: str | None = None,
     burn: bool = False,
     video_codec: str | None = None,
+    channels: int | None = None,
 ) -> list[str]:
     """Pure builder for the attach/mux FFmpeg argument list.
 
     ``audios`` maps to one output audio track per file, in the order given.
-    ``video_codec`` is the source video codec (vidfix name) when known.
+    ``video_codec`` is the source video codec (vidfix name) when known; ``channels`` is
+    the most channels of any kept track (sets the AAC bitrate).
     """
     from vidfix.core.formats import VIDEO_EXTS, validate_output_ext
     from vidfix.core.generate import escape_filter_path
@@ -115,7 +117,7 @@ def build_attach_args(
     else:
         args += ["-c:v", "copy"]
 
-    args += audio_codec_args(output)
+    args += audio_codec_args(output, channels)
     if audio_indices:
         args += ["-shortest"]
 
@@ -173,6 +175,7 @@ def attach(
         subs=str(subs) if subs is not None else None,
         burn=burn,
         video_codec=by_probe_name.get(source.video_codec),
+        channels=max((info.channels or 0 for info in kept), default=0) or None,
     )
     prepare_output(output, video, *(audios or []), *([subs] if subs is not None else []))
     if burn:

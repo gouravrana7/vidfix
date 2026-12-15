@@ -127,11 +127,34 @@ class TestGenerate:
             {"audio": "loud"},
             {"layout": "9.1"},
             {"pattern": "nope"},
+            {"tone_level": 3},
+            {"tone_level": -18, "audio": "silence"},
+            {"countdown": 2},
+            {"countdown": 5},
+            {"mono_tracks": 0},
+            {"mono_tracks": 2, "layout": "stereo"},
+            {"slate": True, "countdown": 3, "duration": 5},
         ],
     )
     def test_bad_input_is_a_vidfix_error(self, tmp_path: Path, kwargs: dict[str, object]) -> None:
         with pytest.raises(VidfixError):
             vidfix.generate(tmp_path / "o.mp4", **{"duration": 1, **kwargs})  # type: ignore[arg-type]
+
+    def test_broadcast_options(self, tmp_path: Path) -> None:
+        _needs_drawtext()
+        out = vidfix.generate(
+            tmp_path / "lead.mxf",
+            duration="6s",
+            res="720p",
+            fps=25,
+            tone_level=-20,
+            countdown=3,
+            mono_tracks=4,
+        )
+        info = vidfix.probe(out)
+        assert info.audio_track_count == 4 and info.color_space == "bt709"
+        slate = vidfix.generate(tmp_path / "slate.mp4", duration=3, slate=True)
+        assert vidfix.verify(slate, color="bt709", color_range="tv").passed
 
 
 class TestConvert:
@@ -368,6 +391,25 @@ class TestProbeAndVerify:
         result = vidfix.verify(media["video"], fps=25, res="720p")
         assert not result.passed and [c.passed for c in result.checks] == [False, False]
 
+    def test_verify_broadcast_checks(self, media: dict[str, Path]) -> None:
+        result = vidfix.verify(
+            media["video"],
+            loudness=-18,
+            loudness_tolerance=1.5,
+            true_peak=-1,
+            color="smpte170m",
+            color_range="tv",
+            no_black=True,
+            no_freeze=True,
+            no_silence=True,
+            legal=True,
+        )
+        by_name = {c.name: c.passed for c in result.checks}
+        assert set(by_name) == {
+            "loudness", "true peak", "black", "frozen", "silent", "levels", "range", "color",
+        }  # fmt: skip
+        assert by_name["true peak"] and by_name["silent"] and by_name["range"]
+
     @pytest.mark.parametrize(
         "kwargs",
         [
@@ -376,6 +418,9 @@ class TestProbeAndVerify:
             {"res": "big"},
             {"fps": 30, "fps_tolerance": -1},
             {"duration": 2, "duration_tolerance": -0.1},
+            {"color": "rec2020"},
+            {"color_range": "full"},
+            {"loudness": -23, "loudness_tolerance": -1},
         ],
     )
     def test_verify_bad_input(self, media: dict[str, Path], kwargs: dict[str, object]) -> None:

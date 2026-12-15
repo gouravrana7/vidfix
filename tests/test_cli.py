@@ -665,3 +665,81 @@ class TestInterlacedFlagMatrix:
             flag or "", preset == "broadcast-1080i"
         )
         assert rec.kwargs["interlaced"] is expected
+
+
+class TestBroadcastQcCli:
+    @staticmethod
+    def _ok() -> VerifyResult:
+        check = PropertyCheck(name="loudness", expected="-23", actual="-23", passed=True)
+        return VerifyResult(path="f.mp4", passed=True, checks=[check])
+
+    @pytest.mark.parametrize(
+        ("args", "key", "value"),
+        [(["--loudness", "-23"], "loudness", -23.0),
+         (["--loudness", "-24", "--loudness-tolerance", "2"], "loudness_tolerance", 2.0),
+         (["--color", "bt709"], "color", "bt709"),
+         (["--range", "tv"], "color_range", "tv")],
+    )  # fmt: skip
+    def test_verify_specs_reach_core(
+        self, monkeypatch: pytest.MonkeyPatch, args: list[str], key: str, value: object
+    ) -> None:
+        rec = Recorder(self._ok())
+        monkeypatch.setattr(cli.verify_mod, "verify", rec)
+        assert runner.invoke(cli.app, ["verify", "f.mp4", *args]).exit_code == 0
+        assert rec.kwargs[key] == value
+
+    def test_nothing_to_verify_names_new_specs(self) -> None:
+        out = combined_output(runner.invoke(cli.app, ["verify", "f.mp4"]))
+        assert "--loudness/--color/--range" in out
+
+    @pytest.mark.parametrize(
+        ("args", "tone_level", "slate"),
+        [([], None, False), (["--tone-level", "-20"], -20.0, False), (["--slate"], None, True),
+         (["--slate", "--tone-level", "-18"], -18.0, True)],
+    )  # fmt: skip
+    def test_generate_passes_tone_and_slate(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        args: list[str],
+        tone_level: float | None,
+        slate: bool,
+    ) -> None:
+        rec = Recorder()
+        monkeypatch.setattr(cli.generate_mod, "generate", rec)
+        assert runner.invoke(cli.app, ["generate", "-o", "o.mp4", *args]).exit_code == 0
+        assert (rec.kwargs["tone_level"], rec.kwargs["slate"]) == (tone_level, slate)
+
+    def test_convert_passes_tone_level(
+        self, monkeypatch: pytest.MonkeyPatch, fake_probe: None
+    ) -> None:
+        rec = Recorder(ConvertPlan(args=[], stream_copy=False))
+        monkeypatch.setattr(cli.convert_mod, "convert", rec)
+        result = runner.invoke(
+            cli.app, ["convert", "in.mp4", "-o", "o.mp4", "--audio", "tone", "--tone-level", "-20"]
+        )
+        assert result.exit_code == 0
+        assert rec.kwargs["tone_level"] == -20.0
+
+    @pytest.mark.parametrize(
+        ("update", "shown"),
+        [({"color_space": "bt709", "color_primaries": "bt709", "color_transfer": "bt709",
+           "color_range": "tv"}, "HD standard (bt709/bt709/bt709), broadcast range (tv)"),
+         ({"color_space": "smpte170m", "color_primaries": "smpte170m",
+           "color_transfer": "smpte170m", "color_range": "pc"},
+          "SD standard (smpte170m/smpte170m/smpte170m), full range (pc)"),
+         ({"color_space": "bt470bg"}, "SD standard (PAL) (bt470bg/unknown/unknown)"),
+         ({"color_space": "fcc", "color_range": "tv"}, "fcc/unknown/unknown, broadcast range"),
+         ({"color_range": "tv"}, "not tagged, broadcast range (tv)")],
+    )  # fmt: skip
+    def test_info_color_row(
+        self, monkeypatch: pytest.MonkeyPatch, update: dict[str, str], shown: str
+    ) -> None:
+        info = INFO.model_copy(update=update)
+        monkeypatch.setattr(cli.probe_mod, "probe", lambda _: info)
+        result = runner.invoke(cli.app, ["info", "in.mp4"], terminal_width=200)
+        assert "color standard" in result.output
+        flat = " ".join(result.output.replace("│", " ").split())
+        assert shown in flat
+
+    def test_info_no_color_row_when_untagged(self, fake_probe: None) -> None:
+        assert "color standard" not in runner.invoke(cli.app, ["info", "in.mp4"]).output

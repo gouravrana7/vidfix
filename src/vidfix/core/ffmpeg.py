@@ -103,6 +103,7 @@ _CONTAINER_AUDIO: dict[str, list[str]] = {
     ".mpg": ["-c:a", "ac3"],
     ".mpeg": ["-c:a", "ac3"],
     ".mxf": ["-c:a", "pcm_s24le", "-ar", "48000"],
+    ".wav": ["-c:a", "pcm_s24le"],
 }
 
 
@@ -121,9 +122,18 @@ def interlaced_args(codec_args: list[str]) -> list[str]:
     return [*codec_args[:at], codec_args[at] + "+ildct+ilme", *codec_args[at + 1 :]]
 
 
-def audio_codec_args(output: str) -> list[str]:
-    """Audio encoder arguments picked by output container extension."""
-    return list(_CONTAINER_AUDIO.get(Path(output).suffix.lower(), ["-c:a", "aac", "-b:a", "128k"]))
+AAC_KBPS_PER_CHANNEL = 64
+
+
+def audio_codec_args(output: str, channels: int | None = None) -> list[str]:
+    """Audio encoder arguments picked by output container extension.
+
+    AAC gets 64 kb/s a channel (128k for mono/stereo); 128k across 5.1 distorts levels.
+    """
+    kbps = AAC_KBPS_PER_CHANNEL * max(channels or 2, 2)
+    return list(
+        _CONTAINER_AUDIO.get(Path(output).suffix.lower(), ["-c:a", "aac", "-b:a", f"{kbps}k"])
+    )
 
 
 _STDERR_LIMIT = 64_000

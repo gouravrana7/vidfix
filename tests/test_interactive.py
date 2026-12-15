@@ -247,7 +247,7 @@ class TestOtherFlows:
         ]  # fmt: skip
 
     def test_audio_flow_offers_only_audio_formats(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        Script(monkeypatch, ["mp4", "beep.wav", "", "", ""])
+        Script(monkeypatch, ["mp4", "beep.wav", "", "", "", ""])
         argv = interactive.audio_flow()
         assert argv[-2:] == ["-o", "beep.wav"]
 
@@ -280,7 +280,7 @@ class TestOtherFlows:
     def test_verify_flow_skips_blanks(
         self, monkeypatch: pytest.MonkeyPatch, media_file: str
     ) -> None:
-        Script(monkeypatch, [media_file, "", "30s", ""])
+        Script(monkeypatch, [media_file, "", "30s", "", ""])
         assert interactive.verify_flow() == ["verify", media_file, "--duration", "30s"]
 
     def test_format_flow(self, monkeypatch: pytest.MonkeyPatch, media_file: str) -> None:
@@ -510,7 +510,7 @@ class TestOutputHintPerFlow:
     def test_audio_only(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        Script(monkeypatch, ["beep.wav", "", "", ""])
+        Script(monkeypatch, ["beep.wav", "", "", "", ""])
         interactive.audio_flow()
         out = capsys.readouterr().out
         assert "flac" in out and "opus" in out
@@ -581,7 +581,7 @@ class TestAnswersCheckedAtThePrompt:
         assert ("mp4" in targets) is has_mp4
 
     def test_verify_needs_one_spec(self, monkeypatch: pytest.MonkeyPatch, media_file: str) -> None:
-        Script(monkeypatch, [media_file, "", "", "", "30", "", ""])
+        Script(monkeypatch, [media_file, "", "", "", "", "30", "", "", ""])
         assert interactive.verify_flow() == ["verify", media_file, "--fps", "30"]
 
     def test_convert_skips_channels_for_silent_source(
@@ -1178,7 +1178,27 @@ class TestBroadcastExtras:
     def test_generate_flow_with_extras(self, monkeypatch: pytest.MonkeyPatch) -> None:
         Script(
             monkeypatch,
-            ["", "o.mxf", "", "none", "25", "", "1080p", "xdcam", "", "", "", True, True, "3", ""],
+            [
+                "",
+                "o.mxf",
+                "",
+                "none",
+                "25",
+                "",
+                "1080p",
+                "xdcam",
+                "",
+                "",
+                "",
+                True,
+                True,
+                "3",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ],
         )
         argv = interactive.generate_flow()
         assert argv[argv.index("--codec") + 1] == "xdcam"
@@ -1473,3 +1493,111 @@ class TestPresetEntryChecked:
         self, settings: dict[str, str], fits: bool
     ) -> None:
         assert interactive._preset_fits(settings, "o.mxf") is fits
+
+
+class TestLineUpWizard:
+    @pytest.mark.parametrize(
+        ("answer", "flags"),
+        [("", []), ("-18", ["--tone-level", "-18"]), ("-20", ["--tone-level", "-20"]),
+         ("-12.5", ["--tone-level", "-12.5"])],
+    )  # fmt: skip
+    def test_tone_level(
+        self, monkeypatch: pytest.MonkeyPatch, answer: str, flags: list[str]
+    ) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [answer])
+        assert interactive.ask_tone_level() == flags
+        assert spy.menus["Tone level in dBFS"][0] == ["skip", "-18", "-20"]
+
+    def test_tone_level_not_asked_without_tone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        assert interactive.ask_tone_level(False) == []
+        assert spy.menus == {}
+
+    @pytest.mark.parametrize("raw", ["loud", "5", "-70"])
+    def test_bad_tone_level_reprompts(self, monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+        Script(monkeypatch, [raw, "-20"])
+        assert interactive.ask_tone_level() == ["--tone-level", "-20"]
+
+    @pytest.mark.parametrize(
+        ("slate", "tone", "answers", "flags"),
+        [(True, True, [True, "", True, "-20"], ["--slate", "--tone-level", "-20"]),
+         (True, False, [True, "", True], ["--slate"]),
+         (True, False, [True, "", False, ""], []),
+         (False, True, [True, "", "-18"], ["--tone-level", "-18"]),
+         (True, True, [False], [])],
+    )  # fmt: skip
+    def test_broadcast_extras_slate_and_tone(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        slate: bool,
+        tone: bool,
+        answers: list[str | bool],
+        flags: list[str],
+    ) -> None:
+        Script(monkeypatch, answers)
+        assert interactive.ask_broadcast("o.mkv", None, "24", {}, slate=slate, tone=tone) == flags
+
+    def test_extras_offered_for_slate_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, [True, True])
+        assert interactive.ask_broadcast("o.ts", None, "24", {}, slate=True) == ["--slate"]
+        assert "Slate at the start? (2 s card: name, date, timecode)" in spy.menus
+
+    def test_audio_flow_asks_tone_level(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        Script(monkeypatch, ["beep.wav", "", "", "", "-20"])
+        argv = interactive.audio_flow()
+        assert argv[argv.index("--tone-level") + 1] == "-20"
+
+    def test_audio_flow_silence_skips_tone_level(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = Spy(monkeypatch)
+        Script(monkeypatch, ["beep.wav", "silence", "", ""])
+        assert "--tone-level" not in interactive.audio_flow()
+        assert "Tone level in dBFS" not in spy.menus
+
+    def test_generate_flow_slate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        Script(
+            monkeypatch,
+            ["", "o.mkv", "", "none", "24", "", "720p", "", "", "", "", True, "", True, "", "", ""],
+        )
+        assert "--slate" in interactive.generate_flow()
+
+
+class TestBroadcastChecksWizard:
+    @pytest.mark.parametrize(
+        ("answers", "flags"),
+        [([False], []),
+         ([True, "-23", "bt709", "tv", "", "", ""],
+          ["--loudness", "-23", "--color", "bt709", "--range", "tv"]),
+         ([True, "", "", "pc", "", "", ""], ["--range", "pc"]),
+         ([True, "-24", "smpte170m", "", "", "", ""],
+          ["--loudness", "-24", "--color", "smpte170m"]),
+         ([True, "-16.5", "", "", "", "", ""], ["--loudness", "-16.5"])],
+    )  # fmt: skip
+    def test_checks(
+        self, monkeypatch: pytest.MonkeyPatch, answers: list[str | bool], flags: list[str]
+    ) -> None:
+        Script(monkeypatch, answers)
+        assert interactive.ask_broadcast_checks() == flags
+
+    def test_bad_answers_reprompt(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        Script(monkeypatch, [True, "loud", "-23", "rec601", "bt709", "full", "tv", "", "", ""])
+        assert interactive.ask_broadcast_checks() == [
+            "--loudness", "-23", "--color", "bt709", "--range", "tv",
+        ]  # fmt: skip
+
+    def test_verify_flow_with_only_broadcast_checks(
+        self, monkeypatch: pytest.MonkeyPatch, media_file: str
+    ) -> None:
+        Script(monkeypatch, [media_file, "", "", "", True, "-23", "", "", "", "", ""])
+        assert interactive.verify_flow() == ["verify", media_file, "--loudness", "-23"]
+
+    def test_summary_names(self) -> None:
+        from rich.console import Console
+
+        console = Console(record=True, width=80)
+        console.print(interactive.summary(["verify", "f.mp4", "--color", "bt709", "--range", "tv"]))
+        console.print(interactive.summary(["generate", "--slate", "--color", "red", "-o", "o.mp4"]))
+        text = console.export_text()
+        assert "color standard" in text and "caption color" in text
+        assert "slate" in text

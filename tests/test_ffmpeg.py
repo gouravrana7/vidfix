@@ -309,3 +309,15 @@ class TestFfprobeBesideFfmpegMatrix:
             (tmp_path / ffprobe_name).touch()
         found = find_ffprobe(str(tmp_path / ffmpeg_name))
         assert found == (str(tmp_path / ffprobe_name) if beside else None)
+
+
+class TestAacBitratePerChannel:
+    @pytest.mark.parametrize(
+        ("channels", "kbps"), [(None, "128k"), (1, "128k"), (2, "128k"), (6, "384k"), (8, "512k")]
+    )
+    def test_aac_scales(self, channels: int | None, kbps: str) -> None:
+        assert audio_codec_args("o.mp4", channels) == ["-c:a", "aac", "-b:a", kbps]
+
+    @pytest.mark.parametrize("output", ["o.webm", "o.ogv", "o.mpg", "o.mxf"])
+    def test_other_codecs_unchanged(self, output: str) -> None:
+        assert audio_codec_args(output, 6) == audio_codec_args(output)
