@@ -1772,4 +1772,4 @@ class TestCornerCasesRealFfmpeg:
             app, ["attach", str(tiny_clip), "--subs", str(srt), "-o", str(tmp_path / "o.mkv")]
         )
         assert result.exit_code == 1
-        assert "has no subtitles" in result.output
+        assert "has no subtitles" in " ".join(result.output.split())
