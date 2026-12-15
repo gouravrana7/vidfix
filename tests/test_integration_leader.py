@@ -67,3 +67,18 @@ def test_wav_tone_probes_as_wav(tmp_path: Path, layout: str, level: float) -> No
     assert info.audio.sample_rate == 48000
     assert info.audio.channels == {"mono": 1, "stereo": 2}[layout]
     assert _decodes(out)
+
+
+@pytest.mark.parametrize(
+    ("name", "options"),
+    [
+        ("tone.mpg", {"layout": "stereo"}),
+        ("tracks.mpeg", {"mono_tracks": 8}),
+        ("silent.mpg", {"audio": "silence", "res": "1920x1080"}),
+    ],
+)
+def test_long_mpg_audio_decodes_clean(
+    tmp_path: Path, name: str, options: dict[str, object]
+) -> None:
+    out = generate(tmp_path / name, fps="29.97", duration="10s", **options)  # type: ignore[arg-type]
+    assert _decodes(out)

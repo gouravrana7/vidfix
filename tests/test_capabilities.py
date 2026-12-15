@@ -73,20 +73,20 @@ class TestValidateFps:
 
 
 class TestValidateChannels:
-    @pytest.mark.parametrize(("output", "channels"), [("out.mp3", 6), ("out.mpg", 8)])
+    @pytest.mark.parametrize(("output", "channels"), [("out.mp3", 6), ("out.mpg", 6)])
     def test_rejects_over_cap(self, output: str, channels: int) -> None:
         with pytest.raises(InvalidSpecError, match="at most"):
             validate_channels(channels, output)
 
     @pytest.mark.parametrize(
-        ("output", "channels"), [("out.mp3", 2), ("out.mpg", 6), ("out.mp4", 8)]
+        ("output", "channels"), [("out.mp3", 2), ("out.mpg", 2), ("out.mp4", 8)]
     )
     def test_allows_within_cap(self, output: str, channels: int) -> None:
         validate_channels(channels, output)
 
     def test_caps(self) -> None:
         assert max_channels("out.mp3") == 2
-        assert max_channels("out.mpg") == 6
+        assert max_channels("out.mpg") == 2
         assert max_channels("out.aac") == 6
         assert max_channels("out.mp4") is None
 

@@ -70,7 +70,7 @@ class TestAudioCodecArgs:
             ("out.mp4", "aac"),
             ("out.webm", "libopus"),
             ("out.ogv", "libvorbis"),
-            ("out.mpg", "ac3"),
+            ("out.mpg", "mp2"),
             ("out.mxf", "pcm_s24le"),
         ],
     )

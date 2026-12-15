@@ -83,6 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `.wav` files from `generate` and `format` are 24-bit, so a 1 kHz tone file
   always reads back as audio.
 - `.mxf` audio is now 24-bit (`pcm_s24le`) for every MXF file, not only XDCAM.
+- `.mpg`/`.mpeg` audio is MPEG Layer II (stereo at most) instead of AC-3; see
+  Fixed below.
 - The `broadcast-1080i` preset is now really interlaced, so it only works where
   interlaced video can be written (mp4, mov, ts, avi, mxf, mpg); `--preset
   broadcast-1080i -o x.mkv` now stops with a clear message (add `--progressive`
@@ -96,6 +98,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `generate -o x.aac --audio-layout 7.1` failed with a raw error; a plain `.aac`
   file holds at most 6 channels, so 7.1 is now stopped up front (and not offered
   in the wizard).
+- `.mpg`/`.mpeg` files longer than a few seconds had audio with a dropped,
+  repeated frame (a timestamp written twice), which players can hear as a
+  click. Their audio is now MPEG Layer II (`mp2`), which these files carry
+  cleanly at any length. Layer II holds at most 2 channels, so 5.1 and 7.1 are
+  no longer written into `.mpg`: `generate`/`attach` stop with a clear message,
+  `convert`/`format` mix a surround source down to stereo (as for `.mp3`), and
+  `--mono-tracks` still writes up to 8 separate tracks. For surround in an
+  MPEG-2 file, use `.ts` or `.mxf`.
 
 ## [0.4.3] - 2026-11-30
 

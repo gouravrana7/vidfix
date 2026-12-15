@@ -384,7 +384,7 @@ class TestContainerConstraints:
 
     def test_layout_choices_drops_over_cap(self) -> None:
         assert interactive._layout_choices("out.mp3") == ["mono", "stereo", "left", "right"]
-        assert "7.1" not in interactive._layout_choices("out.mpg")
+        assert interactive._layout_choices("out.mpg") == ["mono", "stereo", "left", "right"]
         assert interactive._layout_choices("out.mp4") == interactive.AUDIO_CHANNEL_CHOICES
 
     def test_fps_parser_enforces_container_limit(self) -> None:

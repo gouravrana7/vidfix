@@ -33,8 +33,8 @@ CONTAINER_ALLOWED_CODECS: dict[str, frozenset[str]] = {
 }
 
 CONTAINER_MAX_CHANNELS: dict[str, int] = {
-    ".mpg": 6,
-    ".mpeg": 6,
+    ".mpg": 2,
+    ".mpeg": 2,
     ".mp3": 2,
     ".aac": 6,
 }

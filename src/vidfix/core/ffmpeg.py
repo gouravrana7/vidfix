@@ -100,8 +100,8 @@ def video_codec_args(codec: str, output: str | None = None, fast: bool = False) 
 _CONTAINER_AUDIO: dict[str, list[str]] = {
     ".webm": ["-c:a", "libopus"],
     ".ogv": ["-c:a", "libvorbis"],
-    ".mpg": ["-c:a", "ac3"],
-    ".mpeg": ["-c:a", "ac3"],
+    ".mpg": ["-c:a", "mp2"],
+    ".mpeg": ["-c:a", "mp2"],
     ".mxf": ["-c:a", "pcm_s24le", "-ar", "48000"],
     ".wav": ["-c:a", "pcm_s24le"],
 }

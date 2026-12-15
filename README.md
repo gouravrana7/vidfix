@@ -235,7 +235,7 @@ audio-only (`.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`, `.opus`, `.aac`), or a stil
 | `--codec` | Video codec: `h264`, `h265`, `prores`, `vp9`, `mpeg2`, `theora`, `xdcam` (broadcast HD422, `.mxf`; 1080 at 23.976/25/29.97, 720 at 50/59.94) | fits the output container |
 | `--audio` | Audio track: `tone` (1 kHz line-up tone), `silence`, `none` | `tone` |
 | `--tone-level` | How loud the line-up tone is, in dBFS, `-60` to `0` (`-18` EBU, `-20` SMPTE); needs `--audio tone` | `-18` |
-| `--audio-layout` | Audio channels: `mono`, `stereo`, `5.1`, `7.1`, `left`, `right` | `mono` tone / `stereo` silence |
+| `--audio-layout` | Audio channels: `mono`, `stereo`, `5.1`, `7.1`, `left`, `right` (`.mp3` and `.mpg` hold stereo at most) | `mono` tone / `stereo` silence |
 | `--timecode` | Burn in running timecode (`HH:MM:SS:FF`; drop-frame `;FF` for NTSC) | off |
 | `--start-tc` | Start timecode stored in the file (`10:00:00:00`; `;00` = drop-frame); burn-in starts from it | none |
 | `--interlaced` / `--progressive` | Interlaced, top field first, at 25 or 29.97 fps (h264 in mp4/mov/ts/avi, mpeg2 in mxf/mpg/ts, xdcam); `--progressive` overrides an interlaced preset | progressive |
