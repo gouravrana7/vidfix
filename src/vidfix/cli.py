@@ -9,6 +9,7 @@ from typing import Annotated, Any, NoReturn
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from vidfix.core import attach as attach_mod
@@ -68,7 +69,7 @@ def main(
 
 
 def _fail(error: Exception) -> NoReturn:
-    err_console.print(f"[red]error:[/red] {error}")
+    err_console.print(f"[red]error:[/red] {escape(str(error))}")
     raise typer.Exit(code=1)
 
 
@@ -106,8 +107,8 @@ def _interlaced(flag: bool | None, merged: dict[str, Any]) -> bool:
 
 
 def _wrote(path: Path, note: str = "", open_file: bool = False) -> None:
-    console.print(f"[green]✓[/green] wrote {path}{note}")
-    console.print(f"  [dim]location:[/dim] {path.resolve()}")
+    console.print(f"[green]✓[/green] wrote {escape(str(path))}{note}")
+    console.print(f"  [dim]location:[/dim] {escape(str(path.resolve()))}")
     if open_file:
         typer.launch(str(path.resolve()))
 
@@ -164,14 +165,14 @@ def _color_words(info: probe_mod.MediaInfo) -> str:
 
 
 def _verify_table(title: str, result: verify_mod.VerifyResult) -> Table:
-    table = Table(title=title)
+    table = Table(title=escape(title))
     table.add_column("property", style="bold cyan")
     table.add_column("expected")
     table.add_column("actual")
     table.add_column("result")
     for check in result.checks:
         mark = "[green]PASS[/green]" if check.passed else "[red]FAIL[/red]"
-        table.add_row(check.name, check.expected, check.actual, mark)
+        table.add_row(check.name, escape(check.expected), escape(check.actual), mark)
     return table
 
 
@@ -198,7 +199,7 @@ class _ProgressBar:
             TimeRemainingColumn(),
             console=console,
         )
-        self._task = self._progress.add_task(label, total=total_seconds)
+        self._task = self._progress.add_task(escape(label), total=total_seconds)
 
     def __enter__(self) -> ProgressCallback:
         self._progress.start()
@@ -570,7 +571,7 @@ def convert(
     except VidfixError as exc:
         _fail(exc)
     for warning in plan.warnings:
-        err_console.print(f"[yellow]warning:[/yellow] {warning}")
+        err_console.print(f"[yellow]warning:[/yellow] {escape(warning)}")
     mode = "stream copy" if plan.stream_copy else "re-encode"
     _wrote(output, f" ({mode})", open_file=open_)
 
@@ -877,16 +878,16 @@ def matrix(
     except VidfixError as exc:
         _fail(exc)
 
-    table = Table(title=f"{input} → {outdir}")
+    table = Table(title=escape(f"{input} → {outdir}"))
     table.add_column("fps", style="bold cyan")
     table.add_column("res")
     table.add_column("output")
     table.add_column("result")
     for r in results:
-        mark = "[green]OK[/green]" if r.ok else f"[red]FAIL[/red] {r.error}"
-        table.add_row(r.job.fps, r.job.res, r.job.output.name, mark)
+        mark = "[green]OK[/green]" if r.ok else f"[red]FAIL[/red] {escape(str(r.error))}"
+        table.add_row(r.job.fps, r.job.res, escape(r.job.output.name), mark)
     console.print(table)
-    console.print(f"  [dim]location:[/dim] {outdir.resolve()}")
+    console.print(f"  [dim]location:[/dim] {escape(str(outdir.resolve()))}")
     if open_:
         typer.launch(str(outdir.resolve()))
     if not all(r.ok for r in results):
@@ -916,7 +917,7 @@ def preset_list() -> None:
             f"same as {settings['alias']}" if "alias" in settings else ""
         )
         rest = ", ".join(f"{k}={v}" for k, v in settings.items() if k != "description")
-        table.add_row(name, description, rest)
+        table.add_row(name, escape(description), escape(rest))
     console.print(table)
 
 
@@ -927,9 +928,9 @@ def preset_show(name: Annotated[str, typer.Argument(help="Preset name.")]) -> No
         settings = presets_mod.get_preset(name)
     except VidfixError as exc:
         _fail(exc)
-    table = Table(title=name, show_header=False)
+    table = Table(title=escape(name), show_header=False)
     table.add_column(style="bold cyan")
     table.add_column()
     for key, value in settings.items():
-        table.add_row(key, value)
+        table.add_row(key, escape(str(value)))
     console.print(table)

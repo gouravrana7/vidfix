@@ -22,6 +22,7 @@ from types import ModuleType
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
@@ -249,7 +250,7 @@ def ask_text(label: str, default: str = "", check: Callable[[str], object] | Non
         problem = _problem(check, raw)
         if problem is None:
             return raw
-        console.print(f"[red]{problem}[/red]")
+        console.print(f"[red]{escape(problem)}[/red]")
 
 
 OTHER = "other…"
@@ -302,9 +303,8 @@ def choose(
     if other is not None:
         console.print("  [dim]…or type your own value[/dim]")
     for number, choice in enumerate(choices, 1):
-        console.print(
-            f"  [cyan]{number})[/cyan] {choice.ljust(width)}[dim]{meaning.get(choice, '')}[/dim]"
-        )
+        hint = meaning.get(choice, "")
+        console.print(f"  [cyan]{number})[/cyan] {escape(choice.ljust(width))}[dim]{hint}[/dim]")
     while True:
         raw = Prompt.ask(label, default=default).strip() if default else Prompt.ask(label).strip()
         if raw.isdigit() and 1 <= int(raw) <= len(choices):
@@ -318,7 +318,7 @@ def choose(
             other(raw)
             return raw
         except VidfixError as exc:
-            console.print(f"[red]{exc}[/red]")
+            console.print(f"[red]{escape(str(exc))}[/red]")
 
 
 SIZES = {"small": "h/18", "medium": "h/12", "large": "h/8"}
@@ -600,7 +600,7 @@ def choose_many(
                 parser(value)
             return ",".join(values)
         except VidfixError as exc:
-            console.print(f"[red]{exc}[/red]")
+            console.print(f"[red]{escape(str(exc))}[/red]")
 
 
 def _accepts(parser: Callable[[str], object], value: str) -> bool:
@@ -1158,10 +1158,10 @@ def summary(argv: list[str]) -> Panel:
         if token in SWITCHES:
             table.add_row(names.get(name, token.lstrip("-")), "yes")
         elif token.startswith("-"):
-            table.add_row(names.get(name, name), rest[i + 1])
+            table.add_row(names.get(name, name), escape(rest[i + 1]))
             i += 1
         else:
-            table.add_row("input", token)
+            table.add_row("input", escape(token))
         i += 1
     return Panel(table, title=f"Ready to {argv[0]}", title_align="left", expand=False)
 
@@ -1178,7 +1178,9 @@ def wizard() -> list[str]:
     argv = FLOWS[action]()
     console.print()
     console.print(summary(argv))
-    console.print(f"[dim]equivalent command:[/dim] [bold]vidfix {shlex.join(argv)}[/bold]\n")
+    console.print(
+        f"[dim]equivalent command:[/dim] [bold]vidfix {escape(shlex.join(argv))}[/bold]\n"
+    )
     finish = ["run", "cancel"] if action in READ_ONLY else ["run", "run & open", "cancel"]
     decision = choose("Go ahead?", finish, default="run")
     if decision == "cancel":

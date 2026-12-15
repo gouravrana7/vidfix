@@ -98,6 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `generate -o x.aac --audio-layout 7.1` failed with a raw error; a plain `.aac`
   file holds at most 6 channels, so 7.1 is now stopped up front (and not offered
   in the wizard).
+- A file name or text with square brackets (such as `clip[1].mp4`) lost the
+  brackets in messages, tables and the wizard; it now prints as typed.
 - `.mpg`/`.mpeg` files longer than a few seconds had audio with a dropped,
   repeated frame (a timestamp written twice), which players can hear as a
   click. Their audio is now MPEG Layer II (`mp2`), which these files carry
