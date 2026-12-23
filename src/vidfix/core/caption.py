@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from vidfix.core.ffmpeg import (
@@ -123,8 +124,12 @@ def caption(
     end: float | None = None,
     runner: FFmpegRunner | None = None,
     on_progress: ProgressCallback | None = None,
+    on_warning: Callable[[str], None] | None = None,
 ) -> Path:
-    """Burn a caption into an existing video; everything else is kept as convert keeps it."""
+    """Burn a caption into an existing video; everything else is kept as convert keeps it.
+
+    ``on_warning`` is called with a message for each thing the output can't keep.
+    """
     from vidfix.core.convert import convert
     from vidfix.core.formats import VIDEO_EXTS, validate_output_ext
     from vidfix.core.probe import probe
@@ -133,7 +138,7 @@ def caption(
     runner = runner or FFmpegRunner()
     if probe(input_path, runner=runner).video_codec == "none":
         raise InvalidSpecError(f"{input_path} has no video to caption.")
-    convert(
+    plan = convert(
         input_path,
         output,
         text=text,
@@ -145,4 +150,7 @@ def caption(
         runner=runner,
         on_progress=on_progress,
     )
+    if on_warning is not None:
+        for warning in plan.warnings:
+            on_warning(warning)
     return Path(output)

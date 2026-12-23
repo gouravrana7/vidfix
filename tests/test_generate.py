@@ -164,8 +164,20 @@ HD = Resolution(1920, 1080)
 class TestBroadcastGenerate:
     def test_interlaced_marks_fields_and_encodes_them(self) -> None:
         args = build_generate_args("out.mp4", DF30, 5.0, HD, interlaced=True)
-        assert args[args.index("-vf") + 1] == f"{BT709_VF},setfield=tff"
+        color = color_vf(1080, by_field=True)
+        chain = args[args.index("-vf") + 1]
+        assert chain == f"tinterlace=interleave_top,{color},setfield=tff"
         assert args[args.index("-flags") + 1] == "+ildct+ilme"
+
+    def test_interlaced_weaves_double_rate_frames(self) -> None:
+        args = build_generate_args("out.mp4", DF30, 5.0, HD, interlaced=True, timecode=True)
+        assert "rate=60000/1001" in args[args.index("-i") + 1]
+        chain = args[args.index("-vf") + 1]
+        assert chain.startswith("tinterlace=interleave_top,")
+        assert "rate=30000/1001" in chain and "interl=1" in chain
+        plain = build_generate_args("out.mp4", DF30, 5.0, HD)
+        assert "rate=30000/1001" in plain[plain.index("-i") + 1]
+        assert "interl" not in plain[plain.index("-vf") + 1]
 
     def test_interlaced_after_burn_in(self) -> None:
         args = build_generate_args("out.ts", DF30, 5.0, HD, interlaced=True, timecode=True)
@@ -399,7 +411,7 @@ class TestHdColor:
             "o.mp4", Fraction(25), 1.0, HD, timecode=True, slate_vf="SLATE", interlaced=True
         )
         vf = args[args.index("-vf") + 1]
-        assert vf.index("SLATE") < vf.index(BT709_VF) < vf.index("setfield=tff")
+        assert vf.index("SLATE") < vf.index("setparams=") < vf.index("setfield=tff")
 
 
 class TestSlate:
@@ -443,6 +455,7 @@ class TestSlate:
                 path = vf.split("textfile='")[1].split("'")[0].replace("\\:", ":")
                 files.append(path)
                 assert Path(path).read_text().startswith("clip\n")
+                Path(args[-1]).touch()
 
         monkeypatch.setattr(gen, "drawtext_runner", lambda runner: runner)
         out = gen.generate(tmp_path / "clip.mp4", slate=True, runner=Fake())  # type: ignore[arg-type]

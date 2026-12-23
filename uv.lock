@@ -1176,7 +1176,7 @@ wheels = [
 
 [[package]]
 name = "vidfix"
-version = "0.5.1"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "imageio-ffmpeg" },

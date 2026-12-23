@@ -22,7 +22,7 @@ class TestBuildAttachArgs:
         args = build_attach_args("v.mp4", "out.mp4", audios=["a.m4a"], video_codec="h264")
         assert args[:2] == ["-i", "v.mp4"]
         assert "a.m4a" in args
-        assert "0:v:0" in args and "1:a:0" in args
+        assert "0:V:0" in args and "1:a:0" in args
         assert args[args.index("-c:v") + 1] == "copy"
         assert "-shortest" in args
         assert args[-1] == "out.mp4"

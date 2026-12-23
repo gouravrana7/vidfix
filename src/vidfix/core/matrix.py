@@ -30,6 +30,7 @@ class MatrixResult:
     job: MatrixJob
     ok: bool
     error: str | None = None
+    warnings: tuple[str, ...] = ()
 
 
 def default_jobs() -> int:
@@ -92,8 +93,10 @@ def run_matrix(
 
     def run_one(job: MatrixJob) -> MatrixResult:
         try:
-            convert(input_path, job.output, fps=job.fps, res=job.res, codec=codec, runner=runner)
-            return MatrixResult(job=job, ok=True)
+            plan = convert(
+                input_path, job.output, fps=job.fps, res=job.res, codec=codec, runner=runner
+            )
+            return MatrixResult(job=job, ok=True, warnings=tuple(plan.warnings))
         except VidfixError as exc:
             return MatrixResult(job=job, ok=False, error=str(exc))
 

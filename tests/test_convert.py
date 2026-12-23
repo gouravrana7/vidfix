@@ -161,7 +161,7 @@ class TestFilters:
     def test_res_pads_by_default(self) -> None:
         p = build_convert_plan("in.mp4", "out.mp4", source(), res=Resolution(1280, 720))
         vf = p.args[p.args.index("-vf") + 1]
-        assert "force_original_aspect_ratio=decrease" in vf
+        assert "720*dar" in vf
         assert "pad=1280:720" in vf
 
     def test_stretch_skips_pad(self) -> None:
@@ -222,12 +222,12 @@ class TestAudio:
     def test_audio_tone_maps_sine(self) -> None:
         p = build_convert_plan("in.mp4", "out.mp4", source(), audio_tone=True)
         assert any(a.startswith("aevalsrc=0.125893*sin(2*PI*1000*t):c=mono") for a in p.args)
-        assert "0:v:0" in p.args and "1:a" in p.args
+        assert "0:V:0" in p.args and "1:a" in p.args
 
     def test_audio_silence_maps_anullsrc_and_shortest(self) -> None:
         p = build_convert_plan("in.mp4", "out.mp4", source(), audio_silence=True)
         assert any(a == "anullsrc=r=48000:cl=mono" for a in p.args)
-        assert "0:v:0" in p.args and "1:a" in p.args
+        assert "0:V:0" in p.args and "1:a" in p.args
         assert p.args[p.args.index("-t") + 1] == "10.0"
         assert not p.stream_copy
 
@@ -411,7 +411,7 @@ class TestKeepSource:
         info = source().model_copy(update={"audio_track_count": 3})
         p = build_convert_plan("in.mp4", "o.mkv", info, fps=Fraction(25))
         assert [p.args[i + 1] for i, a in enumerate(p.args) if a == "-map"][:4] == [
-            "0:v:0",
+            "0:V:0",
             "0:a:0",
             "0:a:1",
             "0:a:2",

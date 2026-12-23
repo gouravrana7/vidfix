@@ -74,6 +74,9 @@ def _fail(error: Exception, code: int = 1) -> NoReturn:
 
 
 OpenFlag = Annotated[bool, typer.Option("--open", help="Open the result when done.")]
+OverwriteFlag = Annotated[
+    bool, typer.Option("--overwrite", "-y", help="Replace the output file if it already exists.")
+]
 InterlacedFlag = Annotated[
     bool | None,
     typer.Option(
@@ -111,6 +114,10 @@ def _scan(flag: bool | None, merged: dict[str, Any]) -> bool | None:
     if flag is None and "interlaced" not in merged:
         return None
     return _interlaced(flag, merged)
+
+
+def _warn(warning: str) -> None:
+    err_console.print(f"[yellow]warning:[/yellow] {escape(warning)}")
 
 
 def _wrote(path: Path, note: str = "", open_file: bool = False) -> None:
@@ -332,10 +339,12 @@ def generate(
             help="Sound as this many separate mono tracks (broadcast MXF usually has 8).",
         ),
     ] = None,
+    overwrite: OverwriteFlag = False,
     open_: OpenFlag = False,
 ) -> None:
     """Create a synthetic test video with exact specs — no source file needed."""
     try:
+        formats_mod.check_overwrite(overwrite, output, inputs=())
         merged = presets_mod.apply_preset(preset, fps=fps, duration=duration, res=res, codec=codec)
         total = parse_duration(merged.get("duration") or "5s")
         drop_frame = {"df": True, "ndf": False}.get(merged.get("timecode") or "")
@@ -396,10 +405,13 @@ def caption(
         float | None, typer.Option(help="Show caption from this second onward.")
     ] = None,
     end: Annotated[float | None, typer.Option(help="Hide caption after this second.")] = None,
+    overwrite: OverwriteFlag = False,
     open_: OpenFlag = False,
 ) -> None:
     """Burn a text caption into a video."""
+    warnings: list[str] = []
     try:
+        formats_mod.check_overwrite(overwrite, output, inputs=(input,))
         total = probe_mod.probe(input).duration
         with _ProgressBar(f"caption {output.name}", total) as on_progress:
             caption_mod.caption(
@@ -412,9 +424,12 @@ def caption(
                 start=start,
                 end=end,
                 on_progress=on_progress,
+                on_warning=warnings.append,
             )
     except VidfixError as exc:
         _fail(exc)
+    for warning in warnings:
+        _warn(warning)
     _wrote(output, open_file=open_)
 
 
@@ -444,17 +459,29 @@ def attach(
     burn: Annotated[
         bool, typer.Option("--burn", help="Burn subtitles into the picture (else a soft track).")
     ] = False,
+    overwrite: OverwriteFlag = False,
     open_: OpenFlag = False,
 ) -> None:
     """Attach an existing audio track and/or subtitle onto a video."""
+    warnings: list[str] = []
+    inputs = (input, *(audio or []), *([subs] if subs is not None else []))
     try:
+        formats_mod.check_overwrite(overwrite, output, inputs=inputs)
         total = probe_mod.probe(input).duration
         with _ProgressBar(f"attach {output.name}", total) as on_progress:
             attach_mod.attach(
-                input, output, audio=audio, subs=subs, burn=burn, on_progress=on_progress
+                input,
+                output,
+                audio=audio,
+                subs=subs,
+                burn=burn,
+                on_progress=on_progress,
+                on_warning=warnings.append,
             )
     except VidfixError as exc:
         _fail(exc)
+    for warning in warnings:
+        _warn(warning)
     _wrote(output, open_file=open_)
 
 
@@ -549,10 +576,12 @@ def convert(
     start_tc: StartTcOpt = None,
     interlaced: InterlacedFlag = None,
     tone_level: ToneLevelOpt = None,
+    overwrite: OverwriteFlag = False,
     open_: OpenFlag = False,
 ) -> None:
     """Transform an existing video to exact specs (stream-copies when possible)."""
     try:
+        formats_mod.check_overwrite(overwrite, output, inputs=(input,))
         if audio == "keep":
             audio = "tone" if audio_tone else "none" if no_audio else "keep"
         merged = presets_mod.apply_preset(preset, fps=fps, duration=duration, res=res, codec=codec)
@@ -590,7 +619,7 @@ def convert(
     except VidfixError as exc:
         _fail(exc)
     for warning in plan.warnings:
-        err_console.print(f"[yellow]warning:[/yellow] {escape(warning)}")
+        _warn(warning)
     mode = "stream copy" if plan.stream_copy else "re-encode"
     _wrote(output, f" ({mode})", open_file=open_)
 
@@ -610,21 +639,28 @@ def format_cmd(
     output: Annotated[
         Path, typer.Option("-o", "--output", help="Output path; extension picks the format.")
     ],
+    overwrite: OverwriteFlag = False,
     open_: OpenFlag = False,
 ) -> None:
     """Convert any picture or video to any other format (by output extension)."""
+    warnings: list[str] = []
     try:
+        formats_mod.check_overwrite(overwrite, output, inputs=(input,))
         if (
             formats_mod.media_kind(str(input)) == "video"
             and formats_mod.media_kind(str(output)) == "video"
         ):
             total = probe_mod.probe(input).duration
             with _ProgressBar(f"format {output.name}", total) as on_progress:
-                formats_mod.to_format(input, output, on_progress=on_progress)
+                formats_mod.to_format(
+                    input, output, on_progress=on_progress, on_warning=warnings.append
+                )
         else:
-            formats_mod.to_format(input, output)
+            formats_mod.to_format(input, output, on_warning=warnings.append)
     except VidfixError as exc:
         _fail(exc)
+    for warning in warnings:
+        _warn(warning)
     _wrote(output, open_file=open_)
 
 
@@ -872,6 +908,7 @@ def matrix(
     jobs: Annotated[
         int | None, typer.Option(help="Parallel FFmpeg processes (default: min(4, cpus)).")
     ] = None,
+    overwrite: OverwriteFlag = False,
     open_: OpenFlag = False,
 ) -> None:
     """Generate the cartesian product of fps x resolution variants."""
@@ -880,7 +917,9 @@ def matrix(
     try:
         fps_list = matrix_mod.parse_list(fps, "fps")
         res_list = matrix_mod.parse_list(res, "resolution")
-        total = len(fps_list) * len(res_list)
+        planned = matrix_mod.plan_matrix(str(input), str(outdir), fps_list, res_list)
+        formats_mod.check_overwrite(overwrite, *(job.output for job in planned), inputs=(input,))
+        total = len(planned)
         progress = Progress(
             TextColumn("[bold blue]matrix"),
             BarColumn(),
@@ -910,6 +949,8 @@ def matrix(
         mark = "[green]OK[/green]" if r.ok else f"[red]FAIL[/red] {escape(str(r.error))}"
         table.add_row(r.job.fps, r.job.res, escape(r.job.output.name), mark)
     console.print(table)
+    for warning in dict.fromkeys(w for r in results for w in r.warnings):
+        _warn(warning)
     console.print(f"  [dim]location:[/dim] {escape(str(outdir.resolve()))}")
     if open_:
         typer.launch(str(outdir.resolve()))

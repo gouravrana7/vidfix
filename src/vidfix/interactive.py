@@ -57,6 +57,7 @@ from vidfix.core.generate import (
     check_start_tc,
     check_tone_level,
 )
+from vidfix.core.matrix import parse_list, plan_matrix
 from vidfix.core.presets import get_preset, load_presets
 from vidfix.core.probe import MediaInfo, probe
 from vidfix.core.tracks import check_mono_tracks
@@ -720,8 +721,12 @@ def ask_output(default: str, suggest: set[str]) -> str:
     raw = choose("Output file", names, default=start, hints=hints, other=name_ok)
     raw = raw.strip().strip("'\"")
     if f".{raw.lower()}" in suggest:
-        return f"{base}.{raw.lower()}"
-    return raw if Path(raw).suffix.lower() in suggest else f"{raw}{Path(start).suffix}"
+        name = f"{base}.{raw.lower()}"
+    else:
+        name = raw if Path(raw).suffix.lower() in suggest else f"{raw}{Path(start).suffix}"
+    if Path(name).exists() and not confirm(f"{Path(name).name} already exists. Replace it?"):
+        return ask_output(default, suggest)
+    return name
 
 
 def _preset_fits(settings: dict[str, str], output: str) -> bool:
@@ -1095,8 +1100,16 @@ def matrix_flow() -> list[str]:
     source = ask_file("Which video is the source?", ENCODE_EXTS)
     fps = choose_many("fps variants", FPS_OPTIONS, ["30", "60"], parse_fps)
     res = choose_many("Resolution variants", RES_OPTIONS, ["720p", "1080p"], parse_resolution)
-    outdir = ask_text(_step("Output directory"), default="variants")
-    return ["variants", source, "--fps", fps, "--res", res, "-o", outdir]
+    while True:
+        outdir = ask_text(_step("Output directory"), default="variants")
+        planned = plan_matrix(source, outdir, parse_list(fps, "fps"), parse_list(res, "resolution"))
+        taken = sum(job.output.exists() for job in planned)
+        if not taken or confirm(f"{taken} file(s) already exist there. Replace them?"):
+            break
+    return [
+        "variants", source, "--fps", fps, "--res", res, "-o", outdir,
+        *(["--overwrite"] if taken else []),
+    ]  # fmt: skip
 
 
 FLOWS: dict[str, Callable[[], list[str]]] = {
@@ -1114,7 +1127,7 @@ FLOWS: dict[str, Callable[[], list[str]]] = {
 SWITCHES = frozenset(
     {
         *("--timecode", "--burn", "--smooth", "--precise", "--stretch"),
-        *("--interlaced", "--progressive", "--slate"),
+        *("--interlaced", "--progressive", "--slate", "--overwrite"),
         *("--no-black", "--no-freeze", "--no-silence", "--legal"),
     }
 )
@@ -1136,6 +1149,7 @@ SUMMARY_NAMES = {
     "start tc": "start timecode",
     "countdown": "countdown (s)",
     "mono tracks": "separate mono tracks",
+    "overwrite": "replace existing file",
 }
 
 
@@ -1182,6 +1196,8 @@ def wizard() -> list[str]:
     )
     action = choose("What do you want to do?", list(ACTIONS), default="generate")
     argv = FLOWS[action]()
+    if "-o" in argv and Path(argv[argv.index("-o") + 1]).is_file():
+        argv.append("--overwrite")
     console.print()
     console.print(summary(argv))
     console.print(
