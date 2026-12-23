@@ -37,7 +37,17 @@ from vidfix.core.generate import (
     tone_source,
     validate_layout,
 )
-from vidfix.core.probe import MediaInfo, probe
+from vidfix.core.keep import (
+    even_vf,
+    fit_vf,
+    is_interlaced,
+    kept_timecode,
+    output_pix_fmt,
+    picture_warnings,
+    scan_vf,
+    timecode_at,
+)
+from vidfix.core.probe import MediaInfo, probe, with_video_duration
 from vidfix.exceptions import InvalidSpecError
 
 EXTEND_MODES = ("freeze", "loop")
@@ -63,9 +73,13 @@ KEEP_CODECS: dict[str, str] = {
     "theora": "theora",
 }
 
+YUV_PIX_FMTS = frozenset(
+    {"yuv420p", "yuv422p", "yuv444p", "yuv420p10le", "yuv422p10le", "yuv444p10le"}
+)
+
 KEEP_PIX_FMTS: dict[str, frozenset[str]] = {
-    "h264": frozenset({"yuv420p", "yuv422p", "yuv420p10le", "yuv422p10le"}),
-    "h265": frozenset({"yuv420p", "yuv422p", "yuv420p10le", "yuv422p10le"}),
+    "h264": YUV_PIX_FMTS,
+    "h265": YUV_PIX_FMTS,
     "mpeg2": frozenset({"yuv420p", "yuv422p"}),
     "prores": frozenset({"yuv422p10le", "yuv444p10le"}),
     "vp9": frozenset({"yuv420p", "yuv420p10le"}),
@@ -114,11 +128,13 @@ def keep_pix_fmt(codec_args: list[str], codec: str, source: MediaInfo) -> list[s
     Same codec: any format it can write. Another codec: only to H.265/VP9, which keep
     10-bit (HDR) sources 10-bit. ProRes 4:4:4 is written as ProRes 4444.
     """
-    pix_fmt = PIX_FMT_ALIASES.get(str(source.pix_fmt), str(source.pix_fmt))
+    pix_fmt = str(source.pix_fmt).replace("yuvj", "yuv")
+    pix_fmt = PIX_FMT_ALIASES.get(pix_fmt, pix_fmt)
     same = CODEC_PROBE_NAMES[codec] == source.video_codec
+    kept_fmts = YUV_PIX_FMTS if same and codec == "vp9" else KEEP_PIX_FMTS.get(codec, frozenset())
     if (
         not (same or codec in HIGH_DEPTH_CODECS)
-        or pix_fmt not in KEEP_PIX_FMTS.get(codec, frozenset())
+        or pix_fmt not in kept_fmts
         or "-pix_fmt" not in codec_args
     ):
         return codec_args
@@ -128,14 +144,6 @@ def keep_pix_fmt(codec_args: list[str], codec: str, source: MediaInfo) -> list[s
         at = kept.index("-profile:v") + 1
         kept = [*kept[:at], "4", *kept[at + 1 :]]
     return kept
-
-
-def kept_timecode(source: MediaInfo, output: str, fps: Fraction) -> list[str]:
-    """``-timecode`` carrying the source's start timecode, when the output can store it."""
-    tc = source.timecode
-    if tc is None or not _fits(lambda: check_start_tc(tc, fps, output)):
-        return []
-    return ["-timecode", tc]
 
 
 def kept_audio_codec(source: MediaInfo, output: str, channels: int | None) -> list[str]:
@@ -158,6 +166,12 @@ def wide_color_args(source: MediaInfo) -> list[str]:
     return [arg for flag, value in tags if value for arg in (flag, value)]
 
 
+PROGRESSIVE_WARNING = (
+    "the source is interlaced, but this output can't carry interlaced video "
+    "at this size, rate or codec; it is written progressive (whole frames)."
+)
+
+
 def keep_video(
     source: MediaInfo, output: str, size: Resolution, fps: Fraction
 ) -> tuple[list[str], bool]:
@@ -165,10 +179,10 @@ def keep_video(
     from vidfix.core.capabilities import validate_interlaced
 
     codec = source_codec(source, output, size, fps)
-    interlaced = source.field_order in ("tff", "bff") and _fits(
+    interlaced = is_interlaced(source) and _fits(
         lambda: validate_interlaced(codec, output, size, fps)
     )
-    codec_args = keep_pix_fmt(video_codec_args(codec), codec, source)
+    codec_args = keep_pix_fmt(video_codec_args(codec, output), codec, source)
     if codec == "xdcam":
         codec_args = xdcam_gop(codec_args, fps)
     if interlaced:
@@ -277,22 +291,26 @@ def build_convert_plan(
     if codec == "xdcam":
         validate_xdcam(size, rate)
     warnings: list[str] = []
-    source_interlaced = source.field_order in ("tff", "bff")
+    source_interlaced = is_interlaced(source)
     if interlaced is None:
         interlaced = source_interlaced and _fits(
             lambda: validate_interlaced(codec, output, size, rate)
         )
         if source_interlaced and not interlaced:
-            warnings.append(
-                "the source is interlaced, but this output can't carry interlaced video "
-                "at this size, rate or codec; it is written progressive (whole frames)."
-            )
+            warnings.append(PROGRESSIVE_WARNING)
     elif interlaced:
         validate_interlaced(codec, output, size, rate)
-    tc_args = kept_timecode(source, output, fps or source.fps_fraction)
     if start_tc is not None:
-        check_start_tc(start_tc, fps or source.fps_fraction, output)
+        check_start_tc(start_tc, rate, output)
         tc_args = ["-timecode", start_tc]
+    else:
+        tc_args, tc_warnings = kept_timecode(source, output, rate)
+        warnings += tc_warnings
+    picture = source.duration if source.video_duration is None else source.video_duration
+    half_frame = 0.5 / float(rate) if rate > 0 else 0.0
+    extending = duration is not None and duration > picture + (
+        half_frame if source.video_duration is not None else 0
+    )
     if layout and no_audio:
         raise InvalidSpecError("--audio-layout conflicts with --no-audio.")
     if tone_level is not None:
@@ -314,6 +332,7 @@ def build_convert_plan(
         and layout is None
         and not overlay_vf
         and interlaced == source_interlaced
+        and not extending
         and duration is not None
         and duration < source.duration
     )
@@ -327,26 +346,26 @@ def build_convert_plan(
     kept_audio, audio_warnings = audio_maps(source, output)
     if only_trim and same_codec and copy_ok and not precise and asked_codec != "xdcam":
         assert duration is not None
-        args = ["-i", input_path, "-map", "0:v:0", *([] if no_audio else kept_audio)]
+        args = ["-i", input_path, "-map", "0:V:0", *([] if no_audio else kept_audio)]
         args += ["-map", "0:s?", "-t", f"{duration}", "-c", "copy", *(["-an"] if no_audio else [])]
         args += [*tc_args, output]
         return ConvertPlan(
             args=args,
             stream_copy=True,
             warnings=[
+                *warnings,
                 *([] if no_audio else audio_warnings),
                 "stream-copy trim cuts on keyframes, so the cut point may be off by up to "
                 "one GOP; use --precise for a frame-accurate re-encode.",
             ],
         )
 
-    extending = duration is not None and duration > source.duration
     args = []
     if extending and extend_mode == "loop":
-        args += ["-stream_loop", "-1"]
+        args += ["-stream_loop", "-1", "-t", f"{duration}"]
     args += ["-i", input_path]
 
-    length = duration if duration is not None else source.duration
+    length = duration if duration is not None else picture
     if audio_tone or audio_silence:
         tracks = max(len(kept_audio) // 2, 1)
         shape = layout or LAYOUT_BY_CHANNELS.get(
@@ -358,46 +377,52 @@ def build_convert_plan(
             else f"anullsrc=r={SAMPLE_RATE}:cl={shape if shape in AUDIO_LAYOUTS else 'mono'}"
         )
         args += ["-f", "lavfi", "-i", made] * tracks
-        args += ["-map", "0:v:0", *(a for k in range(tracks) for a in ("-map", f"{k + 1}:a"))]
+        args += ["-map", "0:V:0", *(a for k in range(tracks) for a in ("-map", f"{k + 1}:a"))]
         warnings += audio_warnings
     else:
-        args += ["-map", "0:v:0", *([] if no_audio else kept_audio)]
+        args += ["-map", "0:V:0", *([] if no_audio else kept_audio)]
         warnings += [] if no_audio else audio_warnings
     sub_maps, sub_warnings = subtitle_maps(source, output)
     args += sub_maps
     warnings += sub_warnings
 
-    vf: list[str] = []
+    codec_args = keep_pix_fmt(video_codec_args(codec, output), codec, source)
+    warnings += picture_warnings(source, codec, codec_args, chosen=asked_codec is not None)
+    by_field = source_interlaced and interlaced
+    vf = scan_vf(source, interlaced)
     if res is not None:
-        if stretch:
-            vf.append(f"scale={res.width}:{res.height},setsar=1")
-        else:
-            vf.append(
-                f"scale={res.width}:{res.height}:force_original_aspect_ratio=decrease,"
-                f"pad={res.width}:{res.height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
-            )
+        vf.append(fit_vf(res, stretch, by_field))
+    else:
+        crop, crop_warnings = even_vf(size, codec, output_pix_fmt(codec_args))
+        vf += crop
+        warnings += crop_warnings
     if fps is not None:
         fps_text = fps_to_ffmpeg(fps)
         if smooth:
-            vf.append(f"minterpolate=fps={fps_text}:mi_mode=mci")
+            blend = f"minterpolate=fps={fps_text}:mi_mode=mci"
+            looped = extending and extend_mode == "loop"
+            vf.append(
+                blend if looped else f"tpad=stop=2:stop_mode=clone,{blend},trim=end={picture:.6f}"
+            )
         else:
             vf.append(f"fps=fps={fps_text}")
     elif extending and extend_mode == "loop" and source.fps_fraction > 0:
         vf.append(f"fps=fps={fps_to_ffmpeg(source.fps_fraction)}")
-    if duration is not None and duration > source.duration and extend_mode == "freeze":
-        vf.append(f"tpad=stop_mode=clone:stop_duration={duration - source.duration}")
+    if extending and extend_mode == "loop" and picture < source.duration:
+        vf.append("tpad=stop_mode=clone:stop=-1")
+    if extending and extend_mode == "freeze":
+        vf.append(f"tpad=stop_mode=clone:stop_duration={length - picture}")
     vf += overlay_vf
     if not {source.color_space, source.color_primaries, source.color_transfer} & WIDE_COLOR:
         height = res.height if res is not None else source.height
-        vf.append(color_vf(height, full_range=source.color_range == "pc"))
+        vf.append(color_vf(height, full_range=source.color_range == "pc", by_field=by_field))
     if interlaced:
         vf.append("setfield=tff")
     if vf:
         args += ["-vf", ",".join(vf)]
 
-    codec_args = keep_pix_fmt(video_codec_args(codec), codec, source)
     if codec == "xdcam":
-        codec_args = xdcam_gop(codec_args, fps or source.fps_fraction)
+        codec_args = xdcam_gop(codec_args, rate)
     args += interlaced_args(codec_args) if interlaced else codec_args
     args += wide_color_args(source)
 
@@ -464,7 +489,7 @@ def convert(
     ``interlaced`` None follows the source's scan.
     """
     from vidfix.core.caption import caption_filter, validate_color, write_caption_file
-    from vidfix.core.formats import VIDEO_EXTS, prepare_output, validate_output_ext
+    from vidfix.core.formats import VIDEO_EXTS, prepare_output, validate_output_ext, write_output
     from vidfix.core.generate import drawtext_runner, find_font, timecode_filter
 
     validate_output_ext(str(output), VIDEO_EXTS)
@@ -496,6 +521,8 @@ def convert(
             f"The caption starts at {start:g} s, but the video ends at {length:g} s; "
             "pick an earlier --start."
         )
+    if duration is not None or smooth or audio_tone or audio_silence:
+        source = with_video_duration(source, runner)
     if text is not None or timecode:
         runner = drawtext_runner(runner)
 
@@ -507,7 +534,11 @@ def convert(
         if start_tc is not None:
             drop_frame = check_start_tc(start_tc, rate, str(output), drop_frame)
         if timecode:
-            overlay_vf.append(timecode_filter(rate, find_font(), drop_frame, start_tc))
+            burn_tc = start_tc
+            carried = timecode_at(source, rate)
+            if start_tc is None and carried is not None and drop_frame in (None, ";" in carried):
+                burn_tc, drop_frame = carried, ";" in carried
+            overlay_vf.append(timecode_filter(rate, find_font(), drop_frame, burn_tc))
         if textfile is not None:
             overlay_vf.append(
                 caption_filter(
@@ -544,7 +575,7 @@ def convert(
         if text:
             validate_color(color, runner)
         prepare_output(output, input_path)
-        runner.run(plan.args, on_progress=on_progress)
+        write_output(runner, plan.args, on_progress)
     finally:
         if textfile is not None:
             Path(textfile).unlink(missing_ok=True)

@@ -6,6 +6,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/vidfix?cacheSeconds=240)](https://pypi.org/project/vidfix/)
 [![CI](https://github.com/gouravrana7/vidfix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gouravrana7/vidfix/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/tests-2949%20passed-brightgreen.svg)](https://github.com/gouravrana7/vidfix/tree/main/tests)
 [![Python](https://img.shields.io/pypi/pyversions/vidfix?cacheSeconds=240)](https://pypi.org/project/vidfix/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -161,7 +162,8 @@ Every command has `--help`. The same options are in the wizard.
 | `vidfix preset list` / `preset show` | Inspect built-in + user presets (broadcast rate family, see [Presets](#presets)) |
 
 Handy on every command that writes a file: `--open` opens the result when
-it's done. `python -m vidfix` works too. (`probe` and `matrix` still work as
+it's done. An existing file is never replaced unless you add `--overwrite` (`-y`),
+and a run that fails leaves no half-written file behind. `python -m vidfix` works too. (`probe` and `matrix` still work as
 old names for `info` and `variants`.)
 
 ### `vidfix convert` — exact-spec transforms

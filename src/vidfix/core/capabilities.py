@@ -174,6 +174,11 @@ def validate_interlaced(
         raise InvalidSpecError(
             "720-line video is progressive only (720p); use 1080 lines for interlaced (1080i)."
         )
+    if codec == "h264" and res is not None and res.height % 4:
+        raise InvalidSpecError(
+            f"Interlaced h264 needs a height divisible by 4, not {res.height}; "
+            "pick another --res (or --progressive)."
+        )
     if fps is not None and fps not in INTERLACED_FPS:
         raise InvalidSpecError(
             f"Interlaced video runs at 25 fps (1080i50) or 29.97 fps (1080i59.94), "

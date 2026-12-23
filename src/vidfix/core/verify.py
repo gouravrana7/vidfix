@@ -13,7 +13,7 @@ from vidfix.core.detect import Span, detect_black, detect_freeze, detect_silence
 from vidfix.core.duration import Resolution, parse_duration, parse_fps, parse_resolution
 from vidfix.core.ffmpeg import CODEC_PROBE_NAMES, FFmpegRunner
 from vidfix.core.legal import LevelReport, check_levels, legal_range
-from vidfix.core.probe import MediaInfo, probe
+from vidfix.core.probe import MediaInfo, probe, with_video_duration
 from vidfix.exceptions import InvalidSpecError, ProbeError, VidfixError
 
 DEFAULT_FPS_TOLERANCE = 0.01
@@ -157,13 +157,14 @@ def check_specs(
             )
         )
     if duration is not None:
-        delta = abs(info.duration - duration)
+        picture = info.duration if info.video_duration is None else info.video_duration
+        off = abs(picture - duration) > duration_tolerance
         checks.append(
             PropertyCheck(
                 name="duration",
                 expected=f"{duration:.3f}s (±{duration_tolerance}s)",
-                actual=f"{info.duration:.3f}s",
-                passed=delta <= duration_tolerance,
+                actual=f"{info.duration:.3f}s" + (f" (picture {picture:.3f}s)" if off else ""),
+                passed=not off and abs(info.duration - duration) <= duration_tolerance,
             )
         )
     if res is not None:
@@ -315,6 +316,8 @@ def verify(
     """
     runner = runner or FFmpegRunner()
     info = probe(input_path, runner=runner)
+    if duration is not None:
+        info = with_video_duration(info, runner)
     tracks = info.audio_track_count if true_peak is not None else 1
     measured: tuple[float | None, float | None, tuple[int, ...]] = (
         measure_audio(input_path, runner, tracks)

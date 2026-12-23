@@ -114,6 +114,7 @@ class TestGenerateWiring:
         class Fake:
             def run(self, args: list[str], on_progress: object = None) -> None:
                 seen.append(args)
+                Path(args[-1]).touch()
 
         def fake_drawtext(runner: object) -> object:
             swapped.append(True)
@@ -143,7 +144,7 @@ class TestGenerateWiring:
 
         class Fake:
             def run(self, args: list[str], on_progress: object = None) -> None:
-                pass
+                Path(args[-1]).touch()
 
         def fake_drawtext(runner: object) -> object:
             swapped.append(True)

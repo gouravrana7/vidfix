@@ -55,15 +55,16 @@ SLATE_SECONDS = 2.0
 HD_HEIGHT = 720
 
 
-def color_vf(height: int, full_range: bool = False) -> str:
+def color_vf(height: int, full_range: bool = False, by_field: bool = False) -> str:
     """Tag video as HD standard (BT.709) from 720 lines up, SD standard (SMPTE 170M) below.
 
     Broadcast range (16-235) unless ``full_range`` keeps a full-range (0-255) source full.
+    ``by_field`` converts the two fields of interlaced video apart.
     """
     std, matrix = ("bt709", "bt709") if height >= HD_HEIGHT else ("smpte170m", "bt601")
     level = "pc" if full_range else "tv"
     return (
-        f"scale=out_color_matrix={matrix}:out_range={level},"
+        f"scale=out_color_matrix={matrix}:out_range={level}{':interl=1' if by_field else ''},"
         f"setparams=colorspace={std}:color_primaries={std}:color_trc={std}:range={level}"
     )
 
@@ -350,7 +351,8 @@ def build_generate_args(
 ) -> list[str]:
     """Pure builder for the FFmpeg argument list (after base flags).
 
-    ``interlaced`` writes top-field-first interlaced video (e.g. 1080i). HD video (720
+    ``interlaced`` writes top-field-first interlaced video (e.g. 1080i): the pattern is drawn
+    at twice the rate and woven, so the two fields of a frame show two moments. HD video (720
     lines and up) is written as BT.709, broadcast range. ``slate_vf`` is a built slate.
     ``countdown`` opens with a leader of that many seconds; ``mono_tracks`` writes that many
     separate mono audio tracks instead of one track.
@@ -396,7 +398,8 @@ def build_generate_args(
     if start_tc is not None:
         drop_frame = check_start_tc(start_tc, fps, output, drop_frame)
 
-    args = [] if audio_only else ["-f", "lavfi", "-i", video_source(pattern, fps, duration, res)]
+    drawn = fps * 2 if interlaced else fps
+    args = [] if audio_only else ["-f", "lavfi", "-i", video_source(pattern, drawn, duration, res)]
     if mono_tracks is not None:
         from vidfix.core.tracks import mono_track_args
 
@@ -410,7 +413,7 @@ def build_generate_args(
         args += ["-f", "lavfi", "-i", f"anullsrc=r={SAMPLE_RATE}:cl=mono"]
 
     if not audio_only:
-        vf = []
+        vf = ["tinterlace=interleave_top"] if interlaced else []
         if countdown is not None:
             from vidfix.core.countdown import countdown_video_filter
 
@@ -422,7 +425,7 @@ def build_generate_args(
         if slate_vf:
             vf.append(slate_vf)
         if not image:
-            vf.append(color_vf(res.height))
+            vf.append(color_vf(res.height, by_field=interlaced))
         if interlaced:
             vf.append("setfield=tff")
         if vf:
@@ -492,7 +495,7 @@ def generate(
     ``mono_tracks`` writes that many separate mono audio tracks (8 is the broadcast norm).
     """
     from vidfix.core.caption import caption_filter, validate_color, write_caption_file
-    from vidfix.core.formats import VIDEO_EXTS, prepare_output, validate_output_ext
+    from vidfix.core.formats import VIDEO_EXTS, prepare_output, validate_output_ext, write_output
 
     validate_output_ext(str(output), VIDEO_EXTS | AUDIO_EXTS | IMAGE_EXTS)
     out = Path(output)
@@ -555,7 +558,7 @@ def generate(
         if text is not None:
             validate_color(color, runner)
         prepare_output(out)
-        runner.run(args, on_progress=on_progress)
+        write_output(runner, args, on_progress)
     finally:
         for temp in (textfile, slatefile):
             if temp is not None:

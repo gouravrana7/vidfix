@@ -117,7 +117,7 @@ def check_levels(
                 "-i",
                 str(path),
                 "-map",
-                "0:v:0",
+                "0:V:0",
                 "-an",
                 "-vf",
                 f"{measure_format(info.pix_fmt)}signalstats=stat=brng,metadata=mode=print:file='{escape_filter_path(stats_file)}'",

@@ -5,6 +5,62 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-23
+
+### What's new
+
+- **Your files are safe.** A command stops if the output file already exists;
+  add `--overwrite` (`-y`) to replace it. A run that fails leaves no
+  half-written file, and never touches the old one.
+- **Nothing is lost silently.** `caption`, `format`, `attach` and `variants` now
+  warn like `convert` does: dropped subtitles or audio tracks, a changed
+  timecode, less color detail, interlaced video written as progressive.
+- **Interlaced video is handled field by field.** Resizing keeps the two fields
+  apart, and progressive output is properly deinterlaced.
+
+### Changed
+
+- **Scripts that write to the same path twice now need `--overwrite`.** This
+  covers `generate`, `convert`, `caption`, `attach`, `format` and `variants`.
+  The wizard asks "Replace it?". The Python functions still replace the file.
+- `.avi` files carry uncompressed (PCM) sound, and H.264/H.265 in them has no
+  B-frames. Their length is now exact (30 s was reported as 30.1 s) and the sound
+  lines up with the picture.
+- `format` to an audio file keeps every audio track the file type can hold, and
+  warns when it can't (`.wav` holds one).
+- `generate --interlaced` (and the interlaced presets) makes real fields: the two
+  halves of a frame show two moments, so moving patterns (`--pattern testsrc`)
+  can test a deinterlacer. The default bars don't move, so they look the same.
+- `verify --duration` also checks the picture's own length, so a short picture
+  under longer sound fails.
+
+### Added
+
+- `on_warning=` for the Python `caption`, `attach` and `to_format` functions, and
+  `video_duration` in `info --json`.
+
+### Fixed
+
+- `attach --audio` cut the video to the shortest input. The video now keeps its
+  full length; a shorter or longer audio file gives a warning.
+- `attach` dropped the subtitles the video already had.
+- `attach --subs` with a file that isn't UTF-8 stops with a clear message.
+- An interlaced source written as progressive was still marked interlaced.
+- Bottom-field-first video was marked top field first without moving the fields.
+- Resizing interlaced video mixed its two fields.
+- `--res` squeezed video with non-square pixels (widescreen SD).
+- `--duration` left the picture short when the source's sound was longer.
+- `--smooth` lost the last few frames.
+- 4:4:4 H.264 and H.265 became 4:2:0.
+- A drop-frame start timecode is rewritten as non-drop at rates that have no
+  drop-frame, with a warning. It was lost at 25 fps, kept at 30 and 60 fps, and
+  made `.mxf` output fail.
+- `--timecode` starts from the file's own start timecode.
+- Audio files with cover art can be read.
+- H.264/H.265 output from an odd width or height is cropped by one pixel, with a
+  warning, instead of failing.
+- A source codec that can't be written (such as AV1) gives a warning.
+
 ## [0.5.1] - 2026-12-15
 
 ### What's new

@@ -73,6 +73,8 @@ def video_codec_args(codec: str, output: str | None = None, fast: bool = False) 
 
     When ``output`` is given, codecs the target container can't hold fail early
     with a friendly message instead of a cryptic (or silently broken) FFmpeg run.
+    AVI stores no frame timestamps, so H.264/H.265 there go without B-frames: with them
+    the picture runs late against the sound.
     ``fast`` swaps in quicker encoder settings (FAST_OVERRIDES) — right for
     synthetic test patterns, where compression efficiency doesn't matter.
     """
@@ -88,6 +90,8 @@ def video_codec_args(codec: str, output: str | None = None, fast: bool = False) 
 
         validate_codec(codec, output)
     args = list(VIDEO_CODECS[codec])
+    if output is not None and output.lower().endswith(".avi") and codec in ("h264", "h265"):
+        args += ["-bf", "0"]
     extra = FAST_OVERRIDES.get(codec, ()) if fast else ()
     for flag, value in zip(extra[::2], extra[1::2], strict=True):
         if flag in args:
@@ -104,6 +108,7 @@ _CONTAINER_AUDIO: dict[str, list[str]] = {
     ".mpeg": ["-c:a", "mp2"],
     ".mxf": ["-c:a", "pcm_s24le", "-ar", "48000"],
     ".wav": ["-c:a", "pcm_s24le"],
+    ".avi": ["-c:a", "pcm_s16le"],
 }
 
 

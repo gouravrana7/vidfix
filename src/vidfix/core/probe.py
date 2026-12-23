@@ -67,6 +67,7 @@ class MediaInfo(BaseModel):
     demuxer: str | None = None
     major_brand: str | None = None
     duration: float
+    video_duration: float | None = None
     width: int = 0
     height: int = 0
     fps: str = "0"
@@ -149,7 +150,14 @@ def parse_ffprobe_json(payload: str, path: str) -> MediaInfo:
 
     fmt = data.get("format", {})
     streams = data.get("streams", [])
-    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    video = next(
+        (
+            s
+            for s in streams
+            if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
+        ),
+        None,
+    )
     audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
     audio = audio_streams[0] if audio_streams else None
     if video is None and audio is None:
@@ -177,6 +185,7 @@ def parse_ffprobe_json(payload: str, path: str) -> MediaInfo:
             "color_space": video.get("color_space"),
             "color_primaries": video.get("color_primaries"),
             "color_transfer": video.get("color_transfer"),
+            "video_duration": _stream_duration(video),
         }
 
     duration = _first_float(fmt.get("duration"), (video or {}).get("duration")) or 0.0
@@ -235,9 +244,14 @@ _BANNER_VIDEO_RE = re.compile(
 _BANNER_FPS_RE = re.compile(r"(\d+(?:\.\d+)?) fps")
 _BANNER_TBR_RE = re.compile(r"(\d+(?:\.\d+)?) tbr")
 _BANNER_AUDIO_RE = re.compile(
-    r"Stream #\d+:\d+.*?: Audio: (?P<codec>\w+).*?, (?P<rate>\d+) Hz, (?P<layout>[\w.]+)"
+    r"Stream #\d+:\d+.*?: Audio: (?P<codec>\w+).*?, (?P<rate>\d+) Hz, "
+    r"(?P<layout>\d+ channels|[\w.]+)"
 )
 _CHANNEL_LAYOUTS = {"mono": 1, "stereo": 2, "2.1": 3, "5.1": 6, "7.1": 8}
+
+
+_FRAME_COUNT_RE = re.compile(r"frame=\s*(\d+)")
+_DURATION_TAG_RE = re.compile(r"^(\d+):(\d{2}):(\d{2}(?:\.\d+)?)")
 
 
 COLOR_RANGES = frozenset({"tv", "pc"})
@@ -264,7 +278,14 @@ def _banner_color(qualifier: str) -> dict[str, str]:
 
 def parse_ffmpeg_banner(stderr: str, path: str) -> MediaInfo:
     """Build a :class:`MediaInfo` from the ``ffmpeg -i`` stderr banner (fallback path)."""
-    video = _BANNER_VIDEO_RE.search(stderr)
+    video = next(
+        (
+            found
+            for found in _BANNER_VIDEO_RE.finditer(stderr)
+            if "(attached pic)" not in found["rest"]
+        ),
+        None,
+    )
     audio_m = _BANNER_AUDIO_RE.search(stderr)
     duration_m = _BANNER_DURATION_RE.search(stderr)
     if video is None and audio_m is None:
@@ -311,7 +332,7 @@ def parse_ffmpeg_banner(stderr: str, path: str) -> MediaInfo:
         audio_info = AudioInfo(
             codec=audio_m.group("codec"),
             sample_rate=int(audio_m.group("rate")),
-            channels=_CHANNEL_LAYOUTS.get(audio_m.group("layout")),
+            channels=_banner_channels(audio_m.group("layout")),
         )
 
     return MediaInfo(
@@ -364,6 +385,42 @@ def probe(input_path: str | Path, runner: FFmpegRunner | None = None) -> MediaIn
             "fixes this, and vidfix will pick it up automatically."
         )
     return parse_ffmpeg_banner(result.stderr, str(path))
+
+
+def with_video_duration(info: MediaInfo, runner: FFmpegRunner) -> MediaInfo:
+    """``info`` with the picture's own length filled in.
+
+    A file's length is its longest track, so with sound it can hide a shorter picture.
+    When the file doesn't state it, the frames are counted (read, not decoded).
+    """
+    if info.video_duration is not None or info.video_codec == "none" or info.audio is None:
+        return info
+    result = runner.run(
+        ["-i", info.path, "-map", "0:V:0", "-c", "copy", "-f", "null", "-"], check=False
+    )
+    counts = _FRAME_COUNT_RE.findall(result.stderr)
+    if result.returncode != 0 or not counts or int(counts[-1]) == 0:
+        return info
+    return info.model_copy(update={"video_duration": float(int(counts[-1]) / info.fps_fraction)})
+
+
+def _stream_duration(stream: dict[str, Any]) -> float | None:
+    """A stream's own length: its duration field, or the DURATION tag mkv/webm use."""
+    stated = _first_float(stream.get("duration"))
+    if stated is not None:
+        return stated
+    tag = str(stream.get("tags", {}).get("DURATION", ""))
+    match = _DURATION_TAG_RE.match(tag)
+    if match is None:
+        return None
+    return int(match[1]) * 3600 + int(match[2]) * 60 + float(match[3])
+
+
+def _banner_channels(layout: str) -> int | None:
+    """Channel count from a banner layout: 'stereo', '5.1', or a bare '2 channels'."""
+    if layout.endswith(" channels"):
+        return int(layout.split()[0])
+    return _CHANNEL_LAYOUTS.get(layout)
 
 
 def _first_float(*values: Any) -> float | None:
