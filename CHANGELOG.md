@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-31
+
+### What's new
+
+- **Mistyped durations are caught.** `0:75:00` now stops with a clear message
+  instead of quietly making a 75-minute file.
+
+### Fixed
+
+- `0:75:00` was read as 75 minutes. It is now rejected like `1:75:00`, because
+  minutes must be under 60 when hours are given. `75:00` still means 75 minutes.
+  Thanks to @HappyDIY (#44).
+
 ## [0.6.0] - 2026-12-23
 
 ### What's new

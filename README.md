@@ -6,7 +6,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/vidfix?cacheSeconds=240)](https://pypi.org/project/vidfix/)
 [![CI](https://github.com/gouravrana7/vidfix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gouravrana7/vidfix/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/tests-2949%20passed-brightgreen.svg)](https://github.com/gouravrana7/vidfix/tree/main/tests)
+[![Tests](https://img.shields.io/badge/tests-2951%20passed-brightgreen.svg)](https://github.com/gouravrana7/vidfix/tree/main/tests)
 [![Python](https://img.shields.io/pypi/pyversions/vidfix?cacheSeconds=240)](https://pypi.org/project/vidfix/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
