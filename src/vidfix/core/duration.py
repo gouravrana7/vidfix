@@ -83,7 +83,7 @@ def parse_duration(spec: str | int | float) -> float:
         hours = int(clock.group("hours") or 0)
         minutes = int(clock.group("minutes"))
         seconds = float(clock.group("seconds"))
-        if minutes >= 60 and hours:
+        if minutes >= 60 and clock.group("hours") is not None:
             raise InvalidSpecError(f"Invalid duration {spec!r}: minutes must be < 60.")
         if seconds >= 60:
             raise InvalidSpecError(f"Invalid duration {spec!r}: seconds must be < 60.")
