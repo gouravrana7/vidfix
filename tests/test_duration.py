@@ -33,6 +33,7 @@ class TestParseDuration:
             ("2 hours", 7200.0),
             ("1:30 mins", 90.0),
             ("1:30", 90.0),
+            ("75:00", 4500.0),
             ("01:30", 90.0),
             ("1:02:03", 3723.0),
             ("1:02:03.5", 3723.5),
@@ -44,7 +45,7 @@ class TestParseDuration:
     def test_valid(self, spec: str | int | float, expected: float) -> None:
         assert parse_duration(spec) == pytest.approx(expected)
 
-    @pytest.mark.parametrize("spec", ["", "abc", "-5", "0", "1:99:00", "30x", ":30"])
+    @pytest.mark.parametrize("spec", ["", "abc", "-5", "0", "1:99:00", "0:75:00", "30x", ":30"])
     def test_invalid(self, spec: str) -> None:
         with pytest.raises(InvalidSpecError):
             parse_duration(spec)
